@@ -155,6 +155,8 @@ dsl_dists <- list(
   half_normal = list(args = "sigma", ir = \(a) call("T", call("dnorm", mean = 0, sd = a$sigma), 0, Inf)),
   student_t = list(args = c("nu", "mu", "sigma"), ir = \(a) call("dt", df = a$nu, mu = a$mu, sigma = a$sigma)),
   exponential = list(args = "lam", ir = \(a) call("dexp", rate = a$lam)),
+  pc_sd = list(args = c("u", "alpha"), ir = \(a) call("dpc_sd", u = a$u, alpha = a$alpha %||% 0.01)),
+  pc_prec = list(args = c("u", "alpha"), ir = \(a) call("dpc_prec", u = a$u, alpha = a$alpha %||% 0.01)),
   gamma = list(args = c("alpha", "beta"), ir = \(a) call("dgamma", shape = a$alpha, scale = call("/", 1, a$beta))),
   beta = list(args = c("alpha", "beta"), ir = \(a) call("dbeta", shape1 = a$alpha, shape2 = a$beta)),
   uniform = list(args = c("lower", "upper"), ir = \(a) call("dunif", min = a$lower, max = a$upper)),

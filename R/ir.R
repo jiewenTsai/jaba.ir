@@ -625,6 +625,24 @@ ir_row_elems <- function(ir, g) {
   which(ir$def[[d$target]] == g)
 }
 
+ir_fun_env <- function() {
+  vf <- if (exists("vec_fun", mode = "list")) {
+    get("vec_fun", mode = "list")
+  } else if (isNamespaceLoaded("jaba.torch") && exists("vec_fun", envir = asNamespace("jaba.torch"), inherits = FALSE)) {
+    get("vec_fun", envir = asNamespace("jaba.torch"), inherits = FALSE)
+  } else {
+    list()
+  }
+  reg_fun <- if (exists(".jaba_reg", mode = "environment") && !is.null(.jaba_reg$fun)) {
+    .jaba_reg$fun
+  } else if (isNamespaceLoaded("jaba.torch") && exists(".jaba_reg", envir = asNamespace("jaba.torch"), inherits = FALSE)) {
+    get(".jaba_reg", envir = asNamespace("jaba.torch"), inherits = FALSE)$fun %||% list()
+  } else {
+    list()
+  }
+  list2env(utils::modifyList(vf, reg_fun), parent = baseenv())
+}
+
 # 列 g 的分配參數 name 在目前值下的數值（同 nimble 的 getParam）；算不出來是 NA
 ir_row_param <- function(ir, g, name, values = ir$values) {
   k <- ir$row_decl[g]
@@ -632,7 +650,7 @@ ir_row_param <- function(ir, g, name, values = ir$values) {
   e <- ir_dist_args(d)[[name]]
   if (is.null(e)) return(NA_real_)
   index <- as.list(as.data.frame(d$grid[g - ir$gid0[k], , drop = FALSE]))
-  env <- list2env(c(ir$inputs, values), parent = list2env(vec_fun, parent = baseenv()))
+  env <- list2env(c(ir$inputs, values), parent = ir_fun_env())
   val <- tryCatch(as.numeric(eval(e, index, env)), error = function(err) NA_real_)
   if (length(val) == 0) NA_real_ else val
 }
@@ -708,7 +726,7 @@ ir_calculate <- function(ir, rows, values = ir$values) {
   rows <- rows[!ir$row_stoch[rows]]
   if (length(rows) == 0) return(values)
   rows <- rows[ir_topo_order(ir, rows)]
-  fun_env <- list2env(utils::modifyList(vec_fun, .jaba_reg$fun %||% list()), parent = baseenv())
+  fun_env <- ir_fun_env()
   env <- list2env(c(ir$inputs[setdiff(names(ir$inputs), names(values))], values), parent = fun_env)
   for (g in rows) {
     k <- ir$row_decl[g]

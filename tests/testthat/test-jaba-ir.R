@@ -20,3 +20,24 @@ test_that("jaba.ir: DSL, ir_compile, ir_layer, transform_plan, ir_validate, and 
   rt <- ir_to_rtmb(list(ir = ir, obj = list(fn = identity), layers = list(random = "theta"), idx = list(theta = 1:2)))
   expect_identical(rt$backend, "rtmb")
 })
+
+test_that("jaba_model supports pc_sd() and pc_prec() syntax sugar", {
+  m_pc <- jaba_model({
+    s1 ~ pc_sd(1, 0.01)
+    s2 ~ pc_sd(1)
+    tau ~ pc_prec(1, 0.05)
+    y1 ~ normal(0, s1)
+    y2 ~ normal(0, s2)
+    y3 ~ normal(0, 1 / sqrt(tau))
+  })
+  dat <- list(y1 = c(-0.3, 0.2, 0.5), y2 = c(-0.1, 0.4, 0.2), y3 = c(0.1, -0.2, 0.3))
+  tr <- dsl_translate(m_pc, dat)
+  ir <- ir_compile(tr$code, c(tr$constants, tr$data), inits = list())
+  ir <- ir_layer(ir, tr$data, fixed = c("s1", "s2", "tau"), random = character(),
+    sr = character(), marginalize = character(), log_par = c("s1", "s2", "tau"),
+    pd_par = character(), bayes = TRUE)
+  expect_true(ir_validate(ir))
+  expect_identical(ir$decls[[1]]$dist, "dpc_sd")
+  expect_identical(ir$decls[[2]]$dist, "dpc_sd")
+  expect_identical(ir$decls[[3]]$dist, "dpc_prec")
+})
