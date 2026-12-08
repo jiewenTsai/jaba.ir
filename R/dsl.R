@@ -309,8 +309,12 @@ dsl_method <- function(m, name) {
   if (length(m) < 2) stop(sprintf("jaba_model: write `%s ~ dist(...) |> %s()`", name, fn), call. = FALSE)
   args <- as.list(m)[-(1:2)]
   if (fn == "integrate") {
+    if (length(args) == 0L) return(list(name = "quadrature", args = list()))
+    if (length(args) == 1L && identical(names(args), "points")) {
+      return(list(name = "quadrature", args = args))
+    }
     if (length(args) != 1 || !is.character(args[[1]]) || !args[[1]] %in% names(dsl_integrate_alias)) {
-      stop(sprintf("jaba_model: integrate(\"method\") takes %s; or write |> quadrature(), |> laplace(), ...",
+      stop(sprintf("jaba_model: integrate() takes points = ... or %s; or write |> quadrature(), |> laplace(), ...",
         paste0("\"", names(dsl_integrate_alias), "\"", collapse = ", ")), call. = FALSE)
     }
     return(list(name = dsl_integrate_alias[[args[[1]]]], args = list()))
