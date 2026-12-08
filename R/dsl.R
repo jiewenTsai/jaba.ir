@@ -146,6 +146,15 @@ jaba_model <- function(expr) {
   structure(list(expr = substitute(expr), env = parent.frame()), class = "jaba_dsl")
 }
 
+#' Define a jaba model blueprint
+#'
+#' @param expr A `{ ... }` model block.
+#' @return A `jaba_dsl` object.
+#' @export
+jaba <- function(expr) {
+  structure(list(expr = substitute(expr), env = parent.frame()), class = "jaba_dsl")
+}
+
 # 分配：引數名稱（PyMC／Stan 的名稱，依位置順序）、哪些引數是向量（vec）或矩陣（mat）、
 # 每次抽出的形狀（out：scalar 一個數、vector 長度 K、matrix K × K、series 一條長度 T 的序列），
 # 以及翻成 IR 標準形式分配的函數（ir；引數是已翻好的式子）

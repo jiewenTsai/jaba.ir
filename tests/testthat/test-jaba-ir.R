@@ -60,3 +60,11 @@ test_that("dbeta() automatically receives logit transform with exact round-trip 
   expect_equal(back$x, c(0.2, 0.7), tolerance = 1e-12)
   expect_equal(back$jac, sum(log(c(0.2, 0.7) * (1 - c(0.2, 0.7)))), tolerance = 1e-12)
 })
+
+test_that("jaba({ ... }) produces a jaba_dsl blueprint", {
+  m <- jaba({
+    mu ~ normal(0, 5)
+    y ~ normal(mu, 1)
+  })
+  expect_s3_class(m, "jaba_dsl")
+})
