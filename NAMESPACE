@@ -1,5 +1,5 @@
 export("%||%")
-export(bugs_ir)
+export(ir_compile)
 export(check_layers)
 export(check_missing)
 export(dist_alt)

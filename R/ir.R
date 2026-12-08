@@ -20,15 +20,15 @@
 # 左邊的連結函數 → 反函數（vec_fun 的名稱）
 ir_link_inverse <- c(logit = "ilogit", log = "exp", probit = "iprobit", cloglog = "icloglog")
 
-#' BUGS code to the IR
+#' Compile an AST block into the jaba IR
 #'
 #' @param code A `quote({ ... })` object (a `{` call).
 #' @param data Named list of data and constants (both are read the same way).
 #' @param inits Named list of starting values; only used for the dimensions of variables that are neither
 #'   data nor defined in the code (parameters without a prior).
 #' @return The IR (see the top of R/ir.R).
-#' @noRd
-bugs_ir <- function(code, data, inits = list()) {
+#' @export
+ir_compile <- function(code, data = list(), inits = list()) {
   if (is.call(code) && identical(code[[1]], as.name("model"))) code <- code[[2]]
   env <- list2env(data, parent = baseenv())
   flat <- ir_standardize_mv(ir_flatten(code))
@@ -38,6 +38,9 @@ bugs_ir <- function(code, data, inits = list()) {
   ir <- ir_assemble(decls, vars)
   ir_set_values(ir, lapply(vars, ir_fill_value, data = data, inits = inits), data)
 }
+
+# 內部舊名相容別名
+bugs_ir <- ir_compile
 
 # 一筆宣告。env：資料與常數（求索引用）；targets：所有宣告的左邊變數（它們當索引時是動態索引）
 ir_decl <- function(id, type, lhs, rhs, dist, truncated, code, grid, env, targets) {

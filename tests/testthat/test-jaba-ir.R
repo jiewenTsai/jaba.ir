@@ -1,4 +1,4 @@
-test_that("jaba.ir: DSL, bugs_ir, ir_layer, transform_plan, ir_validate, and ir_to_rtmb work with zero RTMB/torch", {
+test_that("jaba.ir: DSL, ir_compile, ir_layer, transform_plan, ir_validate, and ir_to_rtmb work with zero RTMB/torch", {
   m <- jaba_model({
     mu ~ normal(0, 5)
     sigma ~ half_normal(2)
@@ -9,7 +9,7 @@ test_that("jaba.ir: DSL, bugs_ir, ir_layer, transform_plan, ir_validate, and ir_
 
   dat <- list(y = c(0.1, -0.2, 0.4, 0.3), person = c(1L, 1L, 2L, 2L), n = 2L)
   tr <- dsl_translate(m, dat)
-  ir <- bugs_ir(tr$code, c(tr$constants, tr$data), inits = list())
+  ir <- ir_compile(tr$code, c(tr$constants, tr$data), inits = list())
   ir <- ir_layer(ir, tr$data, fixed = c("mu", "sigma"), random = "theta",
     sr = character(), marginalize = character(), log_par = "sigma", pd_par = character(), bayes = TRUE)
 
