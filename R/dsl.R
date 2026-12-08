@@ -337,6 +337,49 @@ dsl_method <- function(m, name) {
   list(name = fn, args = args)
 }
 
+# 將單一 `obs ~ dist(...)` 或 `{ obs1 ~ dist1(...); obs2 ~ dist2(...) }` 轉成對數密度呼叫式子
+dsl_mix_comp_expr <- function(comp, default_obs = NULL) {
+  to_lpdf <- function(obs_sym, rhs) {
+    if (!is.call(rhs) || !is.name(rhs[[1]]) || !as.character(rhs[[1]]) %in% names(dsl_dists)) {
+      stop("jaba_model: mixture() component must be a distribution call: ", deparse1(rhs), call. = FALSE)
+    }
+    m <- dsl_match(rhs)
+    m$args <- lapply(m$args, dsl_rename_funs)
+    ir_call <- dsl_dists[[m$dist]]$ir(m$args)
+    d_nm <- as.character(ir_call[[1]])
+    d_args <- as.list(ir_call)[-1]
+    if (identical(d_nm, "dbern") && is.call(d_args$prob)) {
+      fn <- as.character(d_args$prob[[1]])
+      if (identical(fn, "ilogit")) {
+        d_nm <- "dbern_logit"; d_args <- list(eta = d_args$prob[[2]])
+      } else if (identical(fn, "phi")) {
+        d_nm <- "dbern_probit"; d_args <- list(eta = d_args$prob[[2]])
+      } else if (identical(fn, "icloglog")) {
+        d_nm <- "dbern_cloglog"; d_args <- list(eta = d_args$prob[[2]])
+      }
+    } else if (identical(d_nm, "dpois") && is.call(d_args$lambda) && identical(d_args$lambda[[1]], as.name("exp"))) {
+      d_nm <- "dpois_log"; d_args <- list(log_lambda = d_args$lambda[[2]])
+    }
+    as.call(c(list(as.name(paste0("lpdf_", d_nm)), obs_sym), d_args))
+  }
+  if (!is.null(default_obs)) return(to_lpdf(default_obs, comp))
+  if (is.call(comp) && identical(comp[[1]], as.name("~"))) {
+    return(to_lpdf(comp[[2]], comp[[3]]))
+  }
+  if (is.call(comp) && identical(comp[[1]], as.name("{"))) {
+    items <- as.list(comp)[-1]
+    if (length(items) == 0L) stop("jaba_model: empty component block in mixture()", call. = FALSE)
+    lps <- lapply(items, \(it) {
+      if (!is.call(it) || !identical(it[[1]], as.name("~"))) {
+        stop("jaba_model: each line in a mixture() block must be `obs ~ dist(...)`: ", deparse1(it), call. = FALSE)
+      }
+      to_lpdf(it[[2]], it[[3]])
+    })
+    return(Reduce(\(a, b) call("+", a, b), lps))
+  }
+  stop("jaba_model: mixture() component must be `obs ~ dist(...)` or `{ ... }`: ", deparse1(comp), call. = FALSE)
+}
+
 # 一個敘述 → list(kind = "stoch"／"determ", name, dist、args（依名稱對好）、dim, method, value)
 # ~ 是隨機變數（在 data 裡就是觀測值，否則是未知數），<- 是決定性式子
 dsl_statement <- function(s) {
@@ -347,6 +390,33 @@ dsl_statement <- function(s) {
     }
     return(list(kind = "stoch", name = NA_character_, standalone_ll = TRUE,
       dist = "loglik", args = list(ll = dsl_rename_funs(s[[2]])),
+      dim = NULL, lower = NULL, upper = NULL, method = NULL, fix = NULL, censor = NULL))
+  }
+  # 聯合多結果混合敘述 mixture(w, { y ~ dist1; rt ~ dist2 }, { y ~ dist3; rt ~ dist4 })
+  if (is.call(s) && identical(s[[1]], as.name("mixture"))) {
+    if (length(s) != 4L) {
+      stop("jaba_model: write mixture(weight, comp1, comp2) with a mixing weight and two components", call. = FALSE)
+    }
+    w_expr <- dsl_rename_funs(s[[2]])
+    lp1 <- dsl_mix_comp_expr(s[[3]])
+    lp2 <- dsl_mix_comp_expr(s[[4]])
+    ll_expr <- call("log_mix", w_expr, lp1, lp2)
+    return(list(kind = "stoch", name = NA_character_, standalone_ll = TRUE,
+      dist = "loglik", args = list(ll = ll_expr),
+      dim = NULL, lower = NULL, upper = NULL, method = NULL, fix = NULL, censor = NULL))
+  }
+  # 單一結果混合敘述 y ~ mixture(w, dist1(...), dist2(...))
+  if (is.call(s) && identical(s[[1]], as.name("~")) && is.call(s[[3]]) && identical(s[[3]][[1]], as.name("mixture"))) {
+    rhs <- s[[3]]
+    if (length(rhs) != 4L) {
+      stop("jaba_model: write y ~ mixture(weight, dist1(...), dist2(...))", call. = FALSE)
+    }
+    w_expr <- dsl_rename_funs(rhs[[2]])
+    lp1 <- dsl_mix_comp_expr(rhs[[3]], default_obs = s[[2]])
+    lp2 <- dsl_mix_comp_expr(rhs[[4]], default_obs = s[[2]])
+    ll_expr <- call("log_mix", w_expr, lp1, lp2)
+    return(list(kind = "stoch", name = NA_character_, standalone_ll = TRUE,
+      dist = "loglik", args = list(ll = ll_expr),
       dim = NULL, lower = NULL, upper = NULL, method = NULL, fix = NULL, censor = NULL))
   }
   if (!is.call(s) || !(identical(s[[1]], as.name("<-")) || identical(s[[1]], as.name("~")))) {
