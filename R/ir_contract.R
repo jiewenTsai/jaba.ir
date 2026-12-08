@@ -1,0 +1,39 @@
+# Layer 1 (jaba.ir) Contract: ir_validate() & ir_to_rtmb()
+# Zero RTMB / TMB / torch dependency.
+
+ir_validate <- function(ir) {
+  if (!is.list(ir)) {
+    stop("jaba.ir: `ir` must be a list", call. = FALSE)
+  }
+  req <- c("values", "layer")
+  miss <- setdiff(req, names(ir))
+  if (length(miss) > 0L) {
+    stop(sprintf("jaba.ir: `ir` is missing required field(s): %s", paste(miss, collapse = ", ")), call. = FALSE)
+  }
+  if (!is.list(ir$layer) || is.null(ir$layer$transform)) {
+    stop("jaba.ir: `ir$layer$transform` is required", call. = FALSE)
+  }
+  kinds <- vapply(ir$layer$transform, \(x) x$kind %||% "", character(1))
+  bad <- setdiff(unique(kinds), c("identity", "log", "simplex", "pd"))
+  if (length(bad) > 0L) {
+    stop(sprintf("jaba.ir: unknown transform kind(s): %s", paste(bad, collapse = ", ")), call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
+ir_to_rtmb <- function(model) {
+  if (!is.list(model) || is.null(model$ir)) {
+    stop("jaba.ir: `ir_to_rtmb()` requires a built model containing `$ir`", call. = FALSE)
+  }
+  ir_validate(model$ir)
+  if (is.null(model$obj)) {
+    stop("jaba.ir: `ir_to_rtmb()` requires compiled RTMB objective `$obj`", call. = FALSE)
+  }
+  list(
+    backend = "rtmb",
+    obj = model$obj,
+    ir = model$ir,
+    layers = model$layers,
+    idx = model$idx
+  )
+}
