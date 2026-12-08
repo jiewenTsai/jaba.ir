@@ -41,3 +41,22 @@ test_that("jaba_model supports pc_sd() and pc_prec() syntax sugar", {
   expect_identical(ir$decls[[2]]$dist, "dpc_sd")
   expect_identical(ir$decls[[3]]$dist, "dpc_prec")
 })
+
+test_that("dbeta() automatically receives logit transform with exact round-trip and Jacobian", {
+  m_b <- jaba_model({
+    q ~ beta(2, 3, dim = 2)
+    y ~ bernoulli(p = q[1])
+  })
+  dat <- list(y = c(1L, 0L, 1L))
+  tr <- dsl_translate(m_b, dat)
+  ir <- ir_compile(tr$code, c(tr$constants, tr$data), inits = list(q = c(0.2, 0.7)))
+  ir <- ir_layer(ir, tr$data, fixed = "q", random = character(), sr = character(),
+    marginalize = character(), log_par = character(), pd_par = character(), bayes = TRUE)
+
+  expect_identical(ir$layer$transform$q$kind, "logit")
+  th <- value_tr$logit$forward(ir$values$q, ir$layer$transform$q$info, "q")
+  expect_equal(th, stats::qlogis(c(0.2, 0.7)), tolerance = 1e-12)
+  back <- value_tr$logit$backward(th, numeric(2), ir$layer$transform$q$info)
+  expect_equal(back$x, c(0.2, 0.7), tolerance = 1e-12)
+  expect_equal(back$jac, sum(log(c(0.2, 0.7) * (1 - c(0.2, 0.7)))), tolerance = 1e-12)
+})

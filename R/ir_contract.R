@@ -14,7 +14,7 @@ ir_validate <- function(ir) {
     stop("jaba.ir: `ir$layer$transform` is required", call. = FALSE)
   }
   kinds <- vapply(ir$layer$transform, \(x) x$kind %||% "", character(1))
-  bad <- setdiff(unique(kinds), c("identity", "log", "simplex", "pd"))
+  bad <- setdiff(unique(kinds), c("identity", "log", "logit", "simplex", "pd"))
   if (length(bad) > 0L) {
     stop(sprintf("jaba.ir: unknown transform kind(s): %s", paste(bad, collapse = ", ")), call. = FALSE)
   }

@@ -19,6 +19,19 @@ value_tr <- list(
     },
     forward = function(x, info, v) log(as.numeric(x)[info$idx])
   ),
+  logit = list(
+    backward = function(th, x, info) {
+      x[info$idx] <- plogis(th)
+      list(x = x, jac = sum(log(plogis(th)) + log(plogis(-th))))
+    },
+    forward = function(x, info, v) {
+      p <- as.numeric(x)[info$idx]
+      if (anyNA(p) || any(p <= 0) || any(p >= 1)) {
+        stop("jaba: `", v, "` (dbeta) needs starting values strictly in (0, 1) in `inits`", call. = FALSE)
+      }
+      stats::qlogis(p)
+    }
+  ),
   # ddirch 的參數（fixed 裡的機率向量）：每個節點 K 個元素只有 K - 1 個自由度。
   # 逐元素估計時總和不受限制，dcat 又會自己正規化，估計值因此不在單純形上（實測總和 0.84）。
   # 改用加法對數比 p = (exp(th), 1) / sum：K - 1 個參數，Jacobian 是 sum(log p)
@@ -88,9 +101,21 @@ transform_plan <- function(ir, fixed, log_par, pd_par, idx) {
     length(rows) > 0 && all(dists == "ddirch")
   }
   simplex_par <- Filter(is_simplex, setdiff(fixed, pd_par))
+  is_logit <- function(v) {
+    rows <- ir_var_rows(ir, v)
+    rows <- rows[ir$row_stoch[rows]]
+    dists <- vapply(unique(ir$row_decl[rows]), \(k) decls[[k]]$dist, character(1))
+    length(rows) > 0 && all(dists == "dbeta")
+  }
+  logit_par <- Filter(is_logit, setdiff(fixed, c(pd_par, simplex_par)))
   bad_log <- intersect(simplex_par, log_par)
   if (length(bad_log) > 0) {
     stop("jaba: `", bad_log[1], "` has a ddirch() prior and is estimated on the simplex automatically; ",
+      "remove it from `log_par`", call. = FALSE)
+  }
+  bad_logit_log <- intersect(logit_par, log_par)
+  if (length(bad_logit_log) > 0) {
+    stop("jaba: `", bad_logit_log[1], "` has a dbeta() prior and is estimated on the logit scale automatically; ",
       "remove it from `log_par`", call. = FALSE)
   }
   lapply(setNames(fixed, fixed), \(v) {
@@ -103,6 +128,7 @@ transform_plan <- function(ir, fixed, log_par, pd_par, idx) {
       return(list(kind = "pd", info = list(blocks = blocks)))
     }
     if (v %in% simplex_par) return(list(kind = "simplex", info = list(blocks = ir_node_elems(ir, v, stoch_only = TRUE))))
+    if (v %in% logit_par) return(list(kind = "logit", info = list(idx = idx[[v]])))
     list(kind = if (v %in% log_par) "log" else "identity", info = list(idx = idx[[v]]))
   })
 }
