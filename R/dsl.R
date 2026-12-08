@@ -340,6 +340,15 @@ dsl_method <- function(m, name) {
 # 一個敘述 → list(kind = "stoch"／"determ", name, dist、args（依名稱對好）、dim, method, value)
 # ~ 是隨機變數（在 data 裡就是觀測值，否則是未知數），<- 是決定性式子
 dsl_statement <- function(s) {
+  # 獨立對數概似敘述 loglik(expr)：免除虛擬資料 dummy，由編譯層自動補內部觀測佔位向量
+  if (is.call(s) && identical(s[[1]], as.name("loglik"))) {
+    if (length(s) != 2L) {
+      stop("jaba_model: write standalone loglik(expr) with one log-likelihood expression", call. = FALSE)
+    }
+    return(list(kind = "stoch", name = NA_character_, standalone_ll = TRUE,
+      dist = "loglik", args = list(ll = dsl_rename_funs(s[[2]])),
+      dim = NULL, lower = NULL, upper = NULL, method = NULL, fix = NULL, censor = NULL))
+  }
   if (!is.call(s) || !(identical(s[[1]], as.name("<-")) || identical(s[[1]], as.name("~")))) {
     stop("jaba_model: each statement is `x ~ dist(...)` or `x <- expression`; for loops are not allowed ",
       "(write the statement vectorized): ", deparse1(s), call. = FALSE)
@@ -886,6 +895,13 @@ dsl_translate <- function(model, data) {
   if (!is.call(body) || !identical(body[[1]], as.name("{"))) stop("jaba_model: write the model as a { ... } block", call. = FALSE)
   if (length(body) < 2) stop("jaba_model: the model has no statements", call. = FALSE)
   stmts <- lapply(as.list(body)[-1], dsl_statement)
+  ll_idx <- 0L
+  for (si in seq_along(stmts)) {
+    if (isTRUE(stmts[[si]]$standalone_ll)) {
+      ll_idx <- ll_idx + 1L
+      stmts[[si]]$name <- paste0(".jaba_ll_", ll_idx)
+    }
+  }
   defined <- vapply(stmts, `[[`, character(1), "name")
   dup <- unique(defined[duplicated(defined)])
   if (length(dup) > 0) stop("jaba_model: defined more than once: ", paste(dup, collapse = ", "), call. = FALSE)
@@ -912,14 +928,21 @@ dsl_translate <- function(model, data) {
     if (!is.null(s$value)) s$value <- dsl_matmul(s$value, ctx)
     if (!is.null(s$args)) s$args <- lapply(s$args, dsl_matmul, ctx = ctx)
     if (identical(s$dist, "loglik")) {
-      if (s$kind != "obs") stop(sprintf("jaba_model: loglik() is for observed data; give `%s` in `data`", s$name), call. = FALSE)
-      # 式子裡的 y 指資料本身：換成一份常數，避免宣告引用自己
-      cn <- paste0(s$name, "_value")
-      while (cn %in% ctx$taken) cn <- paste0(cn, "_")
-      ctx$taken <- c(ctx$taken, cn)
-      ctx$constants[[cn]] <- data[[s$name]]
-      ctx$dims[[cn]] <- ctx$dims[[s$name]]
-      s$args$ll <- do.call(substitute, list(s$args$ll, stats::setNames(list(as.name(cn)), s$name)))
+      if (isTRUE(s$standalone_ll)) {
+        n_ll <- dsl_rows(s$args$ll, ctx$dims)
+        overrides[[s$name]] <- numeric(n_ll)
+        ctx$dims[[s$name]] <- as.integer(n_ll)
+        s$kind <- "obs"
+      } else {
+        if (s$kind != "obs") stop(sprintf("jaba_model: loglik() is for observed data; give `%s` in `data`", s$name), call. = FALSE)
+        # 式子裡的 y 指資料本身：換成一份常數，避免宣告引用自己
+        cn <- paste0(s$name, "_value")
+        while (cn %in% ctx$taken) cn <- paste0(cn, "_")
+        ctx$taken <- c(ctx$taken, cn)
+        ctx$constants[[cn]] <- data[[s$name]]
+        ctx$dims[[cn]] <- ctx$dims[[s$name]]
+        s$args$ll <- do.call(substitute, list(s$args$ll, stats::setNames(list(as.name(cn)), s$name)))
+      }
     }
     if (!is.null(s$fix) && s$kind != "unknown") {
       stop(sprintf("jaba_model: `%s` is in `data`, so fix() does not apply", s$name), call. = FALSE)
@@ -971,7 +994,7 @@ dsl_translate <- function(model, data) {
   }
   # 未知數不在 data 裡，模式裡也沒有東西用到它：多半是忘了給資料
   used <- unique(unlist(lapply(stmts, \(s) c(all.vars(s$value), unlist(lapply(s$args, all.vars))))))
-  unused <- vapply(stmts, \(s) s$kind == "stoch" && is.null(data[[s$name]]) && !s$name %in% used, logical(1))
+  unused <- vapply(stmts, \(s) s$kind == "stoch" && !isTRUE(s$standalone_ll) && is.null(data[[s$name]]) && !s$name %in% used, logical(1))
   if (any(unused)) {
     v <- defined[unused][1]
     stop(sprintf("jaba_model: `%s ~ ...` is not in `data` and nothing in the model uses it; if it is observed, give `%s` in `data`",
