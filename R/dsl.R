@@ -166,6 +166,8 @@ dsl_dists <- list(
   exponential = list(args = "lam", ir = \(a) call("dexp", rate = a$lam)),
   pc_sd = list(args = c("u", "alpha"), ir = \(a) call("dpc_sd", u = a$u, alpha = a$alpha %||% 0.01)),
   pc_prec = list(args = c("u", "alpha"), ir = \(a) call("dpc_prec", u = a$u, alpha = a$alpha %||% 0.01)),
+  flat = list(args = character(0), ir = \(a) call("dflat")),
+  half_flat = list(args = character(0), ir = \(a) call("dhalfflat")),
   gamma = list(args = c("alpha", "beta"), ir = \(a) call("dgamma", shape = a$alpha, scale = call("/", 1, a$beta))),
   beta = list(args = c("alpha", "beta"), ir = \(a) call("dbeta", shape1 = a$alpha, shape2 = a$beta)),
   uniform = list(args = c("lower", "upper"), ir = \(a) call("dunif", min = a$lower, max = a$upper)),

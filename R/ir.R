@@ -625,21 +625,41 @@ ir_row_elems <- function(ir, g) {
   which(ir$def[[d$target]] == g)
 }
 
+ir_builtin_funs <- list(
+  ilogit = stats::plogis,
+  expit = stats::plogis,
+  logit = stats::qlogis,
+  iprobit = stats::pnorm,
+  phi = stats::pnorm,
+  probit = stats::qnorm,
+  icloglog = function(x) -expm1(-exp(x)),
+  cloglog = function(p) log(-log1p(-p)),
+  inprod = function(a, b) sum(a * b),
+  pow = function(a, b) a^b,
+  equals = function(a, b) as.numeric(a == b),
+  step = function(x) as.numeric(x >= 0),
+  logfact = function(x) lgamma(x + 1),
+  loggam = lgamma,
+  inverse = solve,
+  softmax = function(x) { m <- max(x); ex <- exp(x - m); ex / sum(ex) },
+  log_mix = function(p, lp1, lp2) {
+    a <- log(p) + lp1
+    b <- log1p(-p) + lp2
+    m <- pmax(a, b)
+    m + log(exp(a - m) + exp(b - m))
+  },
+  stukel = function(eta, a1, a2) {
+    h <- ifelse(eta >= 0,
+      if (abs(a1) < 1e-8) eta else if (a1 > 0) (exp(a1 * eta) - 1) / a1 else -log1p(-a1 * eta) / (-a1),
+      if (abs(a2) < 1e-8) eta else if (a2 > 0) -(exp(-a2 * eta) - 1) / a2 else log1p(a2 * eta) / (-a2)
+    )
+    stats::plogis(h)
+  }
+)
+
 ir_fun_env <- function() {
-  vf <- if (exists("vec_fun", mode = "list")) {
-    get("vec_fun", mode = "list")
-  } else if (isNamespaceLoaded("jaba.torch") && exists("vec_fun", envir = asNamespace("jaba.torch"), inherits = FALSE)) {
-    get("vec_fun", envir = asNamespace("jaba.torch"), inherits = FALSE)
-  } else {
-    list()
-  }
-  reg_fun <- if (exists(".jaba_reg", mode = "environment") && !is.null(.jaba_reg$fun)) {
-    .jaba_reg$fun
-  } else if (isNamespaceLoaded("jaba.torch") && exists(".jaba_reg", envir = asNamespace("jaba.torch"), inherits = FALSE)) {
-    get(".jaba_reg", envir = asNamespace("jaba.torch"), inherits = FALSE)$fun %||% list()
-  } else {
-    list()
-  }
+  vf <- if (exists("vec_fun", mode = "list")) get("vec_fun", mode = "list") else ir_builtin_funs
+  reg_fun <- getOption("jaba.ir.custom_funs", list())
   list2env(utils::modifyList(vf, reg_fun), parent = baseenv())
 }
 
