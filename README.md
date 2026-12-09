@@ -32,7 +32,7 @@ Requires R (>= 4.4.0) with no compiled dependencies (imports only `stats` and `u
 
 ```text
 Layer 1: jaba.ir     — Embedded DSL, Graph IR, Transforms, Static AST Lowering
-Layer 2: torchkit    — Strict float64 R torch Primitives, Densities & Differentiable Posteriors
+Layer 2: lumos    — Strict float64 R torch Primitives, Densities & Differentiable Posteriors
 Layer 3: jaba.torch  — Pure R torch Inference Engine (ELGM, Quadrature, Laplace/Schur, GVA, Cut/SMI)
 ```
 
