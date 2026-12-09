@@ -1,4 +1,5 @@
 export("%||%")
+export(bugs_ir)
 export(ir_compile)
 export(jaba)
 export(check_layers)
