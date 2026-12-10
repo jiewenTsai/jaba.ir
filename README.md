@@ -22,6 +22,10 @@
 ## Installation
 
 ```r
+# From R-universe (recommended)
+install.packages("jaba.ir", repos = c("https://jiewentsai.r-universe.dev", "https://cloud.r-project.org"))
+
+# Or from GitHub
 # install.packages("remotes")
 remotes::install_github("jiewenTsai/jaba.ir")
 ```
