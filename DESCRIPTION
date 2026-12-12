@@ -1,6 +1,6 @@
 Package: jaba.ir
 Title: Model Interface, Graph IR, Transforms, and Static AST Lowering for jaba
-Version: 0.1.1
+Version: 0.1.2
 Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
 Description: Provides the embedded model DSL frontend, graph-level intermediate
     representation (IR), layer/transform planning, and pure-R static sparse AST
