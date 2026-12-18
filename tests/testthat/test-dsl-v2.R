@@ -574,3 +574,259 @@ test_that("Edge cases: tie()+cut() alias, group-varying multi_normal(sd, corr), 
   ir_br <- ir_compile(code_br, dat_br, inits = list(eta = c(-1, 1)))
   expect_error(ir_layer(ir_br, dat_br, fixed = "eta", marginalize = "z", bayes = TRUE), "branches")
 })
+
+
+# ==============================================================================
+# Adversarial Audit Regression Tests (P0-1..P0-6, P1-1..P1-9, P2-1..P2-6)
+# ==============================================================================
+
+test_that("Audit P0-1: multi_normal(sd = expr, corr = R) recursively indexes expression sd accurately", {
+  dat <- list(
+    Y = matrix(c(0.2, -0.3, 0.5, 0.1), nrow = 2, ncol = 2),
+    mu0 = c(0, 0),
+    K = 2L
+  )
+  m_exp <- jaba_model({
+    log_s ~ normal(0, 1, dim = K)
+    R ~ lkj_corr(2, dim = K)
+    Y ~ multi_normal(mu0, sd = exp(log_s), corr = R, observed = TRUE)
+  })
+  tr <- dsl_translate(m_exp, dat)
+  ir_data <- utils::modifyList(dat, c(tr$constants, tr$data))
+  ir <- ir_compile(tr$code, ir_data, inits = list(log_s = c(0, log(2)), R_cpc = 0.75))
+  vals <- ir_calculate(ir, which(!ir$row_stoch))
+  # sd = (1, 2), rho = 0.5 => cov = [[1, 1], [1, 4]]
+  expect_equal(vals$Y_cov, matrix(c(1, 1, 1, 4), 2, 2), tolerance = 1e-12)
+
+  m_scale <- jaba_model({
+    s ~ half_normal(2, dim = K)
+    R ~ lkj_corr(2, dim = K)
+    Y ~ multi_normal(mu0, sd = 2 * s, corr = R, observed = TRUE)
+  })
+  tr2 <- dsl_translate(m_scale, dat)
+  ir2 <- ir_compile(tr2$code, utils::modifyList(dat, c(tr2$constants, tr2$data)),
+    inits = list(s = c(1, 2), R_cpc = 0.75))
+  vals2 <- ir_calculate(ir2, which(!ir2$row_stoch))
+  expect_equal(vals2$Y_cov, matrix(c(4, 4, 4, 16), 2, 2), tolerance = 1e-12)
+})
+
+test_that("Audit P0-2, P0-3, P1-5: mixture() K=2 simplex/inline constant weights and component validation", {
+  # P0-2a: K = 2 dirichlet weight with n == 2 routes to log_mix_k (NOT log_mix(w[i], ...))
+  dat_n2 <- list(y = c(-1.0, 2.0), alpha2 = c(1, 1))
+  m_dir2 <- jaba_model({
+    w ~ dirichlet(alpha2)
+    m1 ~ normal(0, 2)
+    m2 ~ normal(2, 2)
+    y ~ mixture(w, normal(m1, 1), normal(m2, 1), observed = TRUE)
+  })
+  tr_dir2 <- dsl_translate(m_dir2, dat_n2)
+  expect_true(grepl("log_mix_k\\(w\\[1L:2L\\]", deparse1(tr_dir2$code)))
+
+  # P0-2b: inline constant c(0.3, 0.7) routes to log_mix_k
+  dat_n4 <- list(y = c(-1.0, 0.0, 1.0, 2.0))
+  m_c2 <- jaba_model({
+    m1 ~ normal(0, 2)
+    m2 ~ normal(2, 2)
+    y ~ mixture(c(0.3, 0.7), normal(m1, 1), normal(m2, 1), observed = TRUE)
+  })
+  tr_c2 <- dsl_translate(m_c2, dat_n4)
+  expect_true(grepl("log_mix_k\\(", deparse1(tr_c2$code)))
+
+  # P0-3: component truncation fails fast instead of silently dropping
+  m_trunc <- jaba_model({
+    w ~ beta(1, 1)
+    m1 ~ normal(0, 2)
+    m2 ~ normal(2, 2)
+    y ~ mixture(w, normal(m1, 1, lower = 0), normal(m2, 1, lower = 0), observed = TRUE)
+  })
+  expect_error(dsl_translate(m_trunc, dat_n4), "does not support lower=/upper=")
+
+  # P1-5: unsupported vector/non-ir component fails fast with clear error
+  m_unsup <- jaba_model({
+    w ~ beta(1, 1)
+    cut ~ normal(0, 2, dim = 2) |> ordered()
+    y ~ mixture(w, ordered_logistic(0, cut), ordered_logistic(1, cut), observed = TRUE)
+  })
+  expect_error(dsl_translate(m_unsup, dat_n4), "not supported")
+})
+
+test_that("Audit P0-4, P1-1, P1-2, P1-6, P2-4: ordered/fix/tie safety and clean tr$map", {
+  dat <- list(y = c(1L, 2L, 3L, 2L), person = c(1L, 1L, 2L, 2L), item = c(1L, 2L, 1L, 2L), N = 2L, J = 2L, K = 2L)
+
+  # P0-4: direct ordered() + fix() without tie() fails fast
+  fmat <- matrix(c(-1, NA, NA, NA), nrow = 2, ncol = 2)
+  m_of <- jaba_model({
+    cut ~ normal(0, 5, dim = c(J, K)) |> ordered() |> fix(fmat)
+    y ~ ordered_logistic(0, cut[item, ], observed = TRUE)
+  })
+  expect_error(dsl_translate(m_of, c(dat, list(fmat = fmat))), "cannot combine ordered\\(\\) with fix\\(\\) directly")
+
+  # P2-4: fully-fixed anchor slice in ordered() + fix() + tie() works cleanly
+  fmat_anc <- matrix(c(-1, NA, 1, NA), nrow = 2, ncol = 2)
+  tmat_anc <- matrix(c(NA, "a", NA, "b"), nrow = 2, ncol = 2)
+  m_anc <- jaba_model({
+    cut ~ normal(0, 5, dim = c(J, K)) |> ordered() |> fix(fmat_anc) |> tie(tmat_anc)
+    y ~ ordered_logistic(0, cut[item, ], observed = TRUE)
+  })
+  tr_anc <- dsl_translate(m_anc, c(dat, list(fmat_anc = fmat_anc, tmat_anc = tmat_anc)))
+  expect_identical(tr_anc$tie$cut$n_free, 2L)
+  expect_length(tr_anc$ordered$cut_free$blocks, 1L)
+  # P1-1: tr$map and tr$fix do NOT contain deterministic variable "cut"
+  expect_false("cut" %in% names(tr_anc$map))
+  expect_false("cut" %in% names(tr_anc$fix))
+
+  # P1-2: ordered() without explicit axis= still rejects length < 2
+  m_len1 <- jaba_model({
+    cut ~ normal(0, 5) |> ordered()
+    y ~ normal(cut, 1, observed = TRUE)
+  })
+  expect_error(dsl_translate(m_len1, list(y = c(0.1, 0.2))), "needs length >= 2")
+
+  m_col1 <- jaba_model({
+    cut ~ normal(0, 5, dim = c(3, 1)) |> ordered()
+    y ~ normal(cut[1, 1], 1, observed = TRUE)
+  })
+  expect_error(dsl_translate(m_col1, list(y = c(0.1, 0.2))), "needs length >= 2")
+
+  # P1-6: transposed matrix shape in fix() and tie() fails fast
+  bad_shape <- matrix(c(1, NA, NA, NA, 1, NA, NA, NA), nrow = 2, ncol = 4)
+  m_bad_fix <- jaba_model({
+    lam ~ normal(0, 2, dim = c(4, 2)) |> fix(bad_shape)
+    y ~ normal(lam[1, 1], 1, observed = TRUE)
+  })
+  expect_error(dsl_translate(m_bad_fix, list(y = c(0.1, 0.2), bad_shape = bad_shape)), "dimensions 2 x 4, expected 4 x 2")
+  m_bad_tie <- jaba_model({
+    lam ~ normal(0, 2, dim = c(4, 2)) |> tie(bad_shape)
+    y ~ normal(lam[1, 1], 1, observed = TRUE)
+  })
+  expect_error(dsl_translate(m_bad_tie, list(y = c(0.1, 0.2), bad_shape = bad_shape)), "dimensions 2 x 4, expected 4 x 2")
+
+  # P2-4: vector lower/upper bound on tied parameter fails fast naming original variable
+  m_bad_lo <- jaba_model({
+    a ~ normal(0, 2, dim = 4, lower = lo) |> tie(c(1, 1, 2, 2))
+    y ~ normal(a[1], 1, observed = TRUE)
+  })
+  expect_error(dsl_translate(m_bad_lo, list(y = c(0.1, 0.2), lo = c(0, 0, 0, 0))), "`lower` bound of tied parameter `a`")
+})
+
+test_that("Audit P0-5, P1-9, P2-3: duplicate axis names, lkj_corr dim_names, multi_normal n=1, coords validation", {
+  coords <- list(item = paste0("I", 1:3), factor = c("F1", "F2"), person = "P1")
+  dat <- list(y = c(0.1, 0.2, 0.3), Y = c(0.1, 0.2), mu0 = c(0, 0))
+
+  # P0-5: duplicate axis names rejected
+  m_dup_ax <- jaba_model({
+    M ~ normal(0, 1, dim = c("item", "item"))
+    y ~ normal(M[1, 1], 1, observed = TRUE)
+  })
+  expect_error(dsl_translate(m_dup_ax, dat, coords = coords), "duplicate axis name")
+
+  # P0-5: lkj_corr uses distinct row/col names
+  m_lkj_nm <- jaba_model({
+    R ~ lkj_corr(2, dim = "factor")
+    Y ~ multi_normal(mu0, cov = R, observed = TRUE)
+  })
+  tr_lkj <- dsl_translate(m_lkj_nm, dat, coords = coords)
+  expect_identical(tr_lkj$dim_names$R, c("factor_row", "factor_col"))
+
+  # P1-9: multi_normal with n = 1 does NOT tag length-K vector with length-1 draw coord name
+  m_mn1 <- jaba_model({
+    R ~ lkj_corr(2, dim = 2)
+    th ~ multi_normal(mu0, cov = R, dim = "person")
+    y ~ normal(th[1], 1, observed = TRUE)
+  })
+  tr_mn1 <- dsl_translate(m_mn1, dat, coords = coords)
+  expect_null(tr_mn1$dim_names$th)
+
+  # P2-3: duplicate / NA labels in coords fail fast
+  expect_error(dsl_translate(m_lkj_nm, dat, coords = list(factor = c("F1", "F1"))), "unique coordinate labels")
+  expect_error(dsl_translate(m_lkj_nm, dat, coords = list(factor = c("F1", NA))), "NA values")
+})
+
+test_that("Audit P0-6, P1-3, P1-7, P2-1, P2-2: markov() time_label, self-loop, invalid pipe, 3D dirichlet trans", {
+  # P1-7: non-discrete pipe on markov() fails fast
+  dat_m <- list(y = c(1L, 0L, 1L, 0L), time = 1:4, pi0 = c(0.5, 0.5), P = matrix(0.5, 2, 2))
+  m_bad_pipe <- jaba_model({
+    eta ~ normal(0, 2, dim = 2)
+    z ~ markov(init = pi0, trans = P, dim = 4) |> quadrature()
+    y ~ bernoulli(logit = eta[z[time]], observed = TRUE)
+  })
+  expect_error(dsl_translate(m_bad_pipe, dat_m), "only supports `\\|> enumerate\\(\\)` or `\\|> latent\\(\\)`")
+
+  # P0-6: 2-step emission depending on both z[i, t-1] and z[i, t] rejected by marg_setup()
+  code_2step <- quote({
+    z[1] ~ dcat(prob = pi0[1:2])
+    z[2] ~ dcat(prob = P[z[1], 1:2])
+    y[1] ~ dbern(prob = ilogit(eta[z[1], z[2]]))
+  })
+  dat_2step <- list(pi0 = c(0.5, 0.5), P = matrix(0.5, 2, 2), y = 1L)
+  ir_2step <- ir_compile(code_2step, dat_2step, inits = list(eta = matrix(0, 2, 2)))
+  expect_error(ir_layer(ir_2step, dat_2step, fixed = "eta", marginalize = "z", bayes = TRUE), "multiple time steps")
+
+  # P0-6: valid single-step emission records markov$time_label cleanly
+  code_1step <- quote({
+    z[1] ~ dcat(prob = pi0[1:2])
+    z[2] ~ dcat(prob = P[z[1], 1:2])
+    y[1] ~ dbern(prob = ilogit(eta[z[1]]))
+    y[2] ~ dbern(prob = ilogit(eta[z[2]]))
+  })
+  dat_1step <- list(pi0 = c(0.5, 0.5), P = matrix(0.5, 2, 2), y = c(1L, 0L))
+  ir_1step <- ir_compile(code_1step, dat_1step, inits = list(eta = c(-1, 1)))
+  ir_1step <- ir_layer(ir_1step, dat_1step, fixed = "eta", marginalize = "z", bayes = TRUE)
+  y_rows <- ir_var_rows(ir_1step, "y")
+  expect_identical(ir_1step$layer$mz$markov$time_label[y_rows], c(1L, 2L))
+
+  # P1-3: self-loop in discrete chain rejected fail-fast
+  code_self <- quote({
+    z[1] ~ dcat(prob = pi0[1:2])
+    z[2] ~ dcat(prob = P[z[2], 1:2])
+    y[1] ~ dbern(prob = ilogit(eta[z[1]]))
+    y[2] ~ dbern(prob = ilogit(eta[z[2]]))
+  })
+  ir_self <- ir_compile(code_self, dat_1step, inits = list(eta = c(-1, 1)))
+  expect_error(ir_layer(ir_self, dat_1step, fixed = "eta", marginalize = "z", bayes = TRUE), "self-loop")
+
+  # P2-2: learnable time-varying 3D dirichlet transition array P ~ dirichlet(alpha, dim = c(T - 1, K))
+  N <- 3L; T_len <- 3L; K <- 2L
+  dat_tv <- list(
+    y = rep(c(1L, 0L), length.out = N * T_len),
+    person = rep(1:N, each = T_len),
+    time = rep(1:T_len, times = N),
+    alpha = c(1, 1),
+    N = N, T_len = T_len, K = K
+  )
+  m_tv <- jaba_model({
+    pi0 ~ dirichlet(alpha)
+    P ~ dirichlet(alpha, dim = c(T_len - 1, K))
+    eta ~ normal(0, 2, dim = K)
+    z ~ markov(init = pi0, trans = P, dim = c(N, T_len)) |> enumerate()
+    y ~ bernoulli(logit = eta[z[person, time]], observed = TRUE)
+  })
+  tr_tv <- dsl_translate(m_tv, dat_tv)
+  ir_tv_data <- utils::modifyList(dat_tv, c(tr_tv$constants, tr_tv$data))
+  ir_tv <- ir_compile(tr_tv$code, ir_tv_data,
+    inits = list(pi0 = c(0.5, 0.5), P = array(0.5, c(T_len - 1L, K, K)), eta = c(-1, 1)))
+  ir_tv <- ir_layer(ir_tv, ir_tv_data, fixed = c("pi0", "P", "eta"), marginalize = "z", bayes = TRUE)
+  expect_true(ir_validate(ir_tv))
+  expect_identical(ir_tv$layer$transform$P$kind, "simplex")
+  expect_true(isTRUE(ir_tv$layer$mz$is_markov))
+})
+
+test_that("Audit P1-4 & P2-5: inference spec method='vi'/fixed and multi-LHS loglik unused LHS check", {
+  dat <- list(y = c(0.1, 0.2, 0.3), rt = c(1.0, 1.1, 1.2), person = 1:3)
+  m <- jaba_model({
+    theta ~ normal(0, 1, dim = 3) |> latent()
+    y ~ normal(theta[person], 1, observed = TRUE)
+  })
+  # P1-4: list(method = "vi", method = "mf") keeps vi_method = "mf" and list(method = "fixed") works
+  tr_vi <- dsl_translate(dsl_set_inference(m, theta = list(method = "vi", method = "mf", q = 2L)), dat)
+  expect_identical(tr_vi$vi, list(vi_method = "mf", q = 2L))
+  tr_fx <- dsl_translate(dsl_set_inference(m, theta = list(method = "fixed")), dat)
+  expect_null(tr_fx$latent)
+
+  # P2-5: unused LHS variable in multi-outcome loglik() fails fast
+  m_unused_lhs <- jaba_model({
+    mu ~ normal(0, 1)
+    c(y, rt) ~ loglik(-0.5 * (y - mu)^2, observed = TRUE)
+  })
+  expect_error(dsl_translate(m_unused_lhs, dat), "LHS variable\\(s\\) rt are not used")
+})

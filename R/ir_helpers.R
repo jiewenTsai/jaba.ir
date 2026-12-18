@@ -64,12 +64,40 @@ marg_setup <- function(ir, z) {
   markov_info <- NULL
 
   # 檢查 z 內部是否有相依（例如一階離散馬可夫鏈 LTA / HMM：z[i, t] 依賴 z[i, t - 1]）
-  parent_map <- ir_adjacency(ir, "up")
-  z_parents <- lapply(z_gid, \(g) intersect(ir_stoch_parents(ir, g), z_gid))
+  # O(|E|) 向量化快路徑，避免對每個 z_gid 重跑全圖 BFS（解決 P2-1 二次方退化）
+  z_mask <- logical(n_gid)
+  z_mask[z_gid] <- TRUE
+  ed_to_z <- which(z_mask[ir$edges$to])
+  ed_from <- ir$edges$from[ed_to_z]
+  ed_to <- ir$edges$to[ed_to_z]
+  has_det_parent <- any(!ir$row_stoch[ed_from])
+  if (!has_det_parent) {
+    keep_zz <- z_mask[ed_from]
+    if (!any(keep_zz)) {
+      z_parents <- rep(list(integer()), length(z_gid))
+    } else {
+      pos_to <- match(ed_to[keep_zz], z_gid)
+      z_parents <- unname(split(ed_from[keep_zz], factor(pos_to, levels = seq_along(z_gid))))
+    }
+  } else {
+    det_to_pos <- unique(match(ed_to[!ir$row_stoch[ed_from]], z_gid))
+    keep_zz <- z_mask[ed_from]
+    z_parents <- rep(list(integer()), length(z_gid))
+    if (any(keep_zz)) {
+      pos_to <- match(ed_to[keep_zz], z_gid)
+      sp <- split(ed_from[keep_zz], factor(pos_to, levels = seq_along(z_gid)))
+      z_parents <- unname(sp)
+    }
+    for (ii in det_to_pos) {
+      z_parents[[ii]] <- intersect(ir_stoch_parents(ir, z_gid[ii]), z_gid)
+    }
+  }
   has_chain <- any(lengths(z_parents) > 0L)
 
+  time_label <- rep(NA_integer_, n_gid)
+
   if (has_chain) {
-    # 驗證嚴格一階離散馬可夫鏈：每個節點至多 1 個同變數父節點、無環、且皆為 dcat/dcatlogit
+    # 驗證嚴格一階離散馬可夫鏈：每個節點至多 1 個同變數父節點、無自環/無環、且皆為 dcat/dcatlogit
     if (any(lengths(z_parents) > 1L)) {
       bad_g <- z_gid[which(lengths(z_parents) > 1L)[1L]]
       stop("marginalize: ", ir_row_name(ir, bad_g), " depends on more than one element of ", z,
@@ -79,16 +107,23 @@ marg_setup <- function(ir, z) {
     if (!all(dists_z %in% c("dcat", "dcatlogit"))) {
       stop("marginalize: Markov chain ", z, " must use dcat() or dcatlogit()", call. = FALSE)
     }
+    par_idx <- vapply(z_parents, \(ps) if (length(ps) == 0L) 0L else match(ps[1L], z_gid), integer(1))
+    if (any(par_idx == seq_along(z_gid))) {
+      bad_g <- z_gid[which(par_idx == seq_along(z_gid))[1L]]
+      stop("marginalize: self-loop detected in Markov chain ", z, " at ", ir_row_name(ir, bad_g), call. = FALSE)
+    }
     # 拓撲檢查確保無環並計算每個節點所屬單位與時間步
     lev <- ir_row_levels(ir, z_gid)
-    init_idx <- which(lengths(z_parents) == 0L)
+    init_idx <- which(par_idx == 0L)
     if (length(init_idx) == 0L) stop("marginalize: Markov chain ", z, " has no initial state", call. = FALSE)
-    par_idx <- vapply(z_parents, \(ps) if (length(ps) == 0L) 0L else match(ps[1L], z_gid), integer(1))
     unit_of_z <- integer(length(z_gid))
     unit_of_z[init_idx] <- seq_along(init_idx)
     ord_z <- order(lev)
     for (ii in ord_z) {
       if (par_idx[ii] > 0L) unit_of_z[ii] <- unit_of_z[par_idx[ii]]
+    }
+    if (any(unit_of_z == 0L)) {
+      stop("marginalize: cycle detected in Markov chain ", z, call. = FALSE)
     }
     # 每個父節點至多有一個子節點（嚴格線性鏈，不分岔）
     non_zero_p <- par_idx[par_idx > 0L]
@@ -100,14 +135,14 @@ marg_setup <- function(ir, z) {
     k0 <- ir$row_decl[g0]
     d0 <- decls[[k0]]
     z_row0 <- g0 - ir$gid0[k0]
-    par_env <- if (exists("vec_fun")) list2env(vec_fun, parent = baseenv()) else baseenv()
-    env <- list2env(c(ir$inputs, ir$values), parent = par_env)
+    env <- list2env(c(ir$inputs, ir$values), parent = ir_fun_env())
     prob0 <- as.list(d0$rhs)[[if (identical(d0$dist, "dcatlogit")) "z" else "prob"]]
     n_class <- tryCatch(length(eval(prob0, as.list(as.data.frame(d0$grid)[z_row0, , drop = FALSE]), env)),
       error = function(e) range_length(prob0))
     if (is.na(n_class) || n_class < 2L) stop("marginalize: cannot tell the number of states of Markov chain ", z, call. = FALSE)
 
     label[z_gid] <- unit_of_z
+    time_label[z_gid] <- lev
     is_markov <- TRUE
     multi <- FALSE
     markov_info <- list(
@@ -151,8 +186,7 @@ marg_setup <- function(ir, z) {
       dimnames(state_tab) <- NULL
       n_class <- nrow(state_tab)
     } else {
-      par_env <- if (exists("vec_fun")) list2env(vec_fun, parent = baseenv()) else baseenv()
-      env <- list2env(c(ir$inputs, ir$values), parent = par_env)
+      env <- list2env(c(ir$inputs, ir$values), parent = ir_fun_env())
       prob <- as.list(dz$rhs)[[if (identical(dz$dist, "dcatlogit")) "z" else "prob"]]
       n_class <- tryCatch(length(eval(prob, as.list(as.data.frame(dz$grid)[z_row[1], , drop = FALSE]), env)),
         error = function(e) range_length(prob))
@@ -176,13 +210,25 @@ marg_setup <- function(ir, z) {
     n_lab <- tapply(la, to, \(x) length(unique(x)))
     clash <- c(to[!is.na(label[to]) & label[to] != la], as.integer(names(n_lab)[n_lab > 1]))
     if (length(clash) > 0) {
-      stop("marginalize: node ", ir_row_name(ir, clash[1]), " depends on more than one ", z, "[i]")
+      stop("marginalize: node ", ir_row_name(ir, clash[1]), " depends on more than one ", z, "[i]", call. = FALSE)
+    }
+    if (is_markov) {
+      tl <- time_label[from]
+      n_tl <- tapply(tl, to, \(x) length(unique(x)))
+      t_clash <- c(to[!is.na(time_label[to]) & time_label[to] != tl], as.integer(names(n_tl)[n_tl > 1]))
+      if (length(t_clash) > 0L) {
+        stop("marginalize: node ", ir_row_name(ir, t_clash[1L]),
+          " depends on multiple time steps of Markov chain ", z,
+          " (only single-time-step emissions are supported)", call. = FALSE)
+      }
     }
     new <- is.na(label[to])
     label[to[new]] <- la[new]
+    if (is_markov) time_label[to[new]] <- time_label[from[new]]
     fresh <- unique(to[new])
     frontier <- fresh[!ir$row_stoch[fresh]]
   }
+  if (is_markov) markov_info$time_label <- time_label
   labeled <- which(!is.na(label))
   block_decl <- setdiff(unique(ir$row_decl[labeled]), z_decl)
   for (k in block_decl) {

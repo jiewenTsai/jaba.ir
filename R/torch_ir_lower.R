@@ -173,12 +173,15 @@ ir_walk_affine <- function(expr, row_env, prep, lay, phi_pos, dim_of_elem, d, n_
         } else {
           ix <- as.integer(raw_ix)
         }
-      } else if (length(e) == 4L) {
-        r_i <- tryCatch(as.integer(eval(e[[3L]], envir = row_env)), error = function(e2) NULL)
-        c_i <- tryCatch(as.integer(eval(e[[4L]], envir = row_env)), error = function(e2) NULL)
+      } else if (length(e) >= 4L) {
+        nd <- length(e) - 2L
         dm <- dim(prep$model$ir$values[[nm]] %||% get(nm, envir = row_env))
-        if (is.null(r_i) || is.null(c_i) || length(dm) != 2L) return(NULL)
-        ix <- (c_i - 1L) * dm[1L] + r_i
+        if (length(dm) != nd) return(NULL)
+        subs <- lapply(seq_len(nd), \(a) tryCatch(as.integer(eval(e[[a + 2L]], envir = row_env)), error = function(e2) NULL))
+        if (any(vapply(subs, is.null, logical(1)))) return(NULL)
+        n_s <- max(lengths(subs))
+        subs <- lapply(subs, rep_len, n_s)
+        ix <- ir_linear_index(subs, dm)
       } else {
         return(NULL)
       }
