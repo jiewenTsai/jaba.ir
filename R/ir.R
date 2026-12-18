@@ -648,6 +648,14 @@ ir_builtin_funs <- list(
     m <- pmax(a, b)
     m + log(exp(a - m) + exp(b - m))
   },
+  log_mix_k = function(w, ...) {
+    lps <- list(...)
+    K <- length(lps)
+    w <- as.numeric(w)
+    terms <- lapply(seq_len(K), \(k) log(w[k]) + lps[[k]])
+    m <- Reduce(pmax, terms)
+    m + log(Reduce(`+`, lapply(terms, \(t) exp(t - m))))
+  },
   stukel = function(eta, a1, a2) {
     h <- ifelse(eta >= 0,
       if (abs(a1) < 1e-8) eta else if (a1 > 0) (exp(a1 * eta) - 1) / a1 else -log1p(-a1 * eta) / (-a1),

@@ -16,8 +16,10 @@
 #   row_layer   每一列的角色："data"、"fixed"、"random"、"sr"、"marginalize"、"determ"，不進目標函數的是 "out"
 #   transform   每個 fixed 變數的值空間變換（kind："identity"、"log"、"simplex"、"pd"，與 info；見 transform.R）
 ir_layer <- function(ir, data, fixed = character(), random = character(), sr = character(),
-                     marginalize = character(), log_par = character(), pd_par = character(), bayes = FALSE) {
-  check_layers(ir, data, fixed, random, sr, marginalize, log_par, pd_par)
+                     marginalize = character(), log_par = character(), pd_par = character(),
+                     ordered_par = list(), bayes = FALSE) {
+  ord_names <- if (is.character(ordered_par)) ordered_par else (names(ordered_par) %||% character())
+  check_layers(ir, data, fixed, random, sr, marginalize, log_par, pd_par, ordered_par = ord_names)
   check_missing(ir, data, c(fixed, random, sr, marginalize))
   vars_est <- c(fixed, random, sr)
   idx <- lapply(setNames(vars_est, vars_est), \(v) ir_est_elems(ir, v))
@@ -30,25 +32,27 @@ ir_layer <- function(ir, data, fixed = character(), random = character(), sr = c
   calc[ir_var_dependents(ir, vars_est)] <- TRUE
   if (!bayes) calc[ir_var_rows(ir, fixed)] <- FALSE
 
-  # 邊際化的離散索引節點
+  # 邊際化的離散索引節點（支援單一與多組離散變數，以及一階離散馬可夫鏈 LTA/HMM）
   mz <- NULL
-  if (length(marginalize) > 1) stop("marginalize: one variable at a time for now")
-  if (length(marginalize) == 1) {
-    if (marginalize %in% vars_est) stop("marginalize: ", marginalize, " must not be in fixed/random/sr")
-    mz <- marg_setup(ir, marginalize)
-    # Laplace 變數碰到邊際化區塊時，被積函數是各類別的混合（多峰），Laplace 只抓一個峰。
-    # 實測（2 類 GMM，隨機截距與斜率放 random）：-logLik 多 170，參數也錯，而且沒有任何警告。
-    # sr 沒有這個問題（格點加總對混合一樣準），所以只擋 random
-    # 用圖的相依性判斷（經過中間的確定性節點也算；也包括影響 z 先驗的情形）
-    lap_in_block <- Filter(\(v) {
-      deps <- ir_var_dependents(ir, v, self = FALSE)
-      any(!is.na(mz$label[deps]))
-    }, random)
-    if (length(lap_in_block) > 0) {
-      stop("marginalize: ", paste(lap_in_block, collapse = ", "), " (in `random`) enter the declarations summed over ",
-        marginalize, ". Given the data, the integrand of a Laplace variable is then a mixture over the classes ",
-        "and can have several modes, so the Laplace approximation can be badly wrong. Put it in `sr` instead, ",
-        "or integrate it analytically (for Gaussian outcomes, a dmnorm with the implied covariance).", call. = FALSE)
+  mz_list <- NULL
+  if (length(marginalize) >= 1L) {
+    bad_m <- intersect(marginalize, vars_est)
+    if (length(bad_m) > 0L) stop("marginalize: ", paste(bad_m, collapse = ", "), " must not be in fixed/random/sr")
+    mz_list <- stats::setNames(lapply(marginalize, \(zv) marg_setup(ir, zv)), marginalize)
+    mz <- mz_list[[1L]]
+    # Laplace 變數碰到邊際化區塊時，被積函數是各類別的混合（多峰），Laplace 只抓一個峰，一律攔截
+    for (zv in marginalize) {
+      mz_i <- mz_list[[zv]]
+      lap_in_block <- Filter(\(v) {
+        deps <- ir_var_dependents(ir, v, self = FALSE)
+        any(!is.na(mz_i$label[deps]))
+      }, random)
+      if (length(lap_in_block) > 0) {
+        stop("marginalize: ", paste(lap_in_block, collapse = ", "), " (in `random`) enter the declarations summed over ",
+          zv, ". Given the data, the integrand of a Laplace variable is then a mixture over the classes ",
+          "and can have several modes, so the Laplace approximation can be badly wrong. Put it in `sr` instead, ",
+          "or integrate it analytically (for Gaussian outcomes, a dmnorm with the implied covariance).", call. = FALSE)
+      }
     }
   }
   # 不是資料、也不估計的隨機列（例如資料裡的 NA）積分為 1，不算
@@ -60,8 +64,9 @@ ir_layer <- function(ir, data, fixed = character(), random = character(), sr = c
   need_det <- logical(n_row)
   need_det[c(kept_rows, ir_ancestors(ir, kept_rows))] <- TRUE
   # 一列進不進目標函數：決定性列看 need_det；隨機列要是保留列，且在估計變數下游，
-  # 或在邊際化區塊裡（給定 z 時它們不再是常數）
-  in_block_row <- if (is.null(mz)) logical(n_row) else ir$row_decl %in% mz$block_decl
+  # 或在任一邊際化區塊裡（給定 z 時它們不再是常數）
+  all_block_decl <- if (is.null(mz_list)) integer() else unique(unlist(lapply(mz_list, `[[`, "block_decl"), use.names = FALSE))
+  in_block_row <- ir$row_decl %in% all_block_decl
   row_in_obj <- ifelse(ir$row_stoch, keep_row & (calc | in_block_row), need_det)
 
   target_of <- vapply(ir$decls, `[[`, character(1), "target")
@@ -72,10 +77,13 @@ ir_layer <- function(ir, data, fixed = character(), random = character(), sr = c
   row_layer[is.na(row_layer)] <- "out"
   row_layer[!row_in_obj] <- "out"
   # z 的列不經 decl_gids()：codegen 對 z 的宣告另外產生加總（含部分觀測的遮罩）
-  if (!is.null(mz)) row_layer[mz$z_gid] <- "marginalize"
-  transform <- transform_plan(ir, fixed, log_par, pd_par, idx)
+  if (!is.null(mz_list)) {
+    for (mz_i in mz_list) row_layer[mz_i$z_gid] <- "marginalize"
+  }
+  transform <- transform_plan(ir, fixed, log_par, pd_par, idx, ordered_par = ordered_par)
   ir$layer <- list(vars = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, log_par = log_par,
-    pd_par = pd_par), bayes = bayes, idx = idx, est_rows = est_rows, calc = calc, mz = mz, keep_row = keep_row,
-    need_det = need_det, row_in_obj = row_in_obj, row_layer = row_layer, transform = transform)
+    pd_par = pd_par, ordered_par = ord_names), bayes = bayes, idx = idx, est_rows = est_rows, calc = calc,
+    mz = mz, mz_list = mz_list, keep_row = keep_row, need_det = need_det, row_in_obj = row_in_obj,
+    row_layer = row_layer, transform = transform)
   ir
 }

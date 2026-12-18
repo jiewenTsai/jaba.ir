@@ -59,6 +59,39 @@ value_tr <- list(
       }))
     }
   ),
+  # 嚴格遞增有序向量（GRM / 有序 SEM 切點）：每個長度 m 的區塊
+  # x_1 = th_1, x_k = x_{k-1} + exp(th_k) (k = 2..m)，Jacobian 為 sum_{k=2}^m th_k（同 Stan ordered 變換）
+  ordered = list(
+    backward = function(th, x, info) {
+      off <- 0L
+      jac <- 0
+      for (pos in info$blocks) {
+        m <- length(pos)
+        th_b <- th[off + seq_len(m)]
+        cur <- th_b[1L]
+        x[pos[1L]] <- cur
+        if (m > 1L) {
+          for (k in 2L:m) {
+            tk <- th_b[k]
+            cur <- cur + exp(tk)
+            x[pos[k]] <- cur
+            jac <- jac + tk
+          }
+        }
+        off <- off + m
+      }
+      list(x = x, jac = jac)
+    },
+    forward = function(x, info, v) {
+      unlist(lapply(info$blocks, \(pos) {
+        vals <- as.numeric(x)[pos]
+        if (anyNA(vals) || (length(vals) > 1L && any(diff(vals) <= 0))) {
+          stop("jaba: `", v, "` (ordered) needs strictly ascending starting values in `inits`", call. = FALSE)
+        }
+        if (length(vals) == 1L) vals else c(vals[1L], log(diff(vals)))
+      }))
+    }
+  ),
   # 正定矩陣（dwish、dinvwish）：log-Cholesky。每個 p × p 節點 p(p + 1)/2 個參數，M = L Lᵀ，
   # L 下三角、對角在 log 尺度。Jacobian：p log 2 + Σ_i (p − i + 2) log L_ii，和 Stan 的共變異矩陣轉換相同
   pd = list(
@@ -91,9 +124,51 @@ value_tr <- list(
   )
 )
 
+# 計算有序變數沿指定軸的線性索引區塊清單（每個區塊為一條嚴格遞增序列）
+ordered_blocks <- function(dims, axis = NULL) {
+  nd <- length(dims)
+  ax <- if (is.null(axis)) {
+    if (nd == 1L) 1L else 2L
+  } else {
+    as.integer(axis)
+  }
+  if (is.na(ax) || ax < 1L || ax > nd) {
+    stop(sprintf("jaba: ordered() axis %s is out of range for %dD variable", as.character(ax), nd), call. = FALSE)
+  }
+  if (dims[ax] < 2L) {
+    stop(sprintf("jaba: ordered() needs length >= 2 along axis %d (got %d)", ax, dims[ax]), call. = FALSE)
+  }
+  if (nd == 1L) return(list(seq_len(dims[1L])))
+  other_axes <- setdiff(seq_len(nd), ax)
+  grid_other <- expand.grid(lapply(dims[other_axes], seq_len), KEEP.OUT.ATTRS = FALSE)
+  strides <- cumprod(c(1L, dims[-nd]))
+  k_seq <- seq_len(dims[ax])
+  lapply(seq_len(nrow(grid_other)), \(r) {
+    base_off <- 1L
+    for (ii in seq_along(other_axes)) {
+      a_o <- other_axes[ii]
+      base_off <- base_off + (grid_other[r, ii] - 1L) * strides[a_o]
+    }
+    as.integer(base_off + (k_seq - 1L) * strides[ax])
+  })
+}
+
 # 每個 fixed 變數用哪種變換（kind）與它需要的位置資訊（info）。ir_layer() 呼叫，結果放在 ir$layer$transform
-transform_plan <- function(ir, fixed, log_par, pd_par, idx) {
+transform_plan <- function(ir, fixed, log_par, pd_par, idx, ordered_par = list()) {
   decls <- ir$decls
+  ord_axes <- list()
+  if (is.character(ordered_par)) {
+    for (v in ordered_par) ord_axes[[v]] <- NULL
+    ord_names <- ordered_par
+  } else if (is.list(ordered_par)) {
+    ord_names <- names(ordered_par) %||% character()
+    for (v in ord_names) {
+      entry <- ordered_par[[v]]
+      ord_axes[[v]] <- if (is.list(entry)) entry$axis else if (is.numeric(entry)) as.integer(entry) else NULL
+    }
+  } else {
+    ord_names <- character()
+  }
   is_simplex <- function(v) {
     rows <- ir_var_rows(ir, v)
     rows <- rows[ir$row_stoch[rows]]
@@ -118,6 +193,11 @@ transform_plan <- function(ir, fixed, log_par, pd_par, idx) {
     stop("jaba: `", bad_logit_log[1], "` has a dbeta() prior and is estimated on the logit scale automatically; ",
       "remove it from `log_par`", call. = FALSE)
   }
+  bad_ord <- intersect(ord_names, c(log_par, pd_par, simplex_par, logit_par))
+  if (length(bad_ord) > 0) {
+    stop("jaba: `", bad_ord[1], "` is marked `ordered` and cannot also be log/pd/simplex/logit transformed",
+      call. = FALSE)
+  }
   lapply(setNames(fixed, fixed), \(v) {
     if (v %in% pd_par) {
       blocks <- lapply(ir_node_elems(ir, v), \(pos) {
@@ -129,6 +209,12 @@ transform_plan <- function(ir, fixed, log_par, pd_par, idx) {
     }
     if (v %in% simplex_par) return(list(kind = "simplex", info = list(blocks = ir_node_elems(ir, v, stoch_only = TRUE))))
     if (v %in% logit_par) return(list(kind = "logit", info = list(idx = idx[[v]])))
+    if (v %in% ord_names) {
+      dims <- ir$vars[[v]]$dims
+      entry <- if (is.list(ordered_par)) ordered_par[[v]] else NULL
+      blks <- if (is.list(entry) && !is.null(entry$blocks)) entry$blocks else ordered_blocks(dims, axis = ord_axes[[v]])
+      return(list(kind = "ordered", info = list(blocks = blks, axis = ord_axes[[v]])))
+    }
     list(kind = if (v %in% log_par) "log" else "identity", info = list(idx = idx[[v]]))
   })
 }

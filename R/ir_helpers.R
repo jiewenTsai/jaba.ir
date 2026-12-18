@@ -55,61 +55,123 @@ range_length <- function(e) {
 marg_setup <- function(ir, z) {
   decls <- ir$decls
   z_gid <- ir_var_rows(ir, z)
-  chain <- intersect(ir_stoch_parents(ir, z_gid), z_gid)
-  if (length(chain) > 0) {
-    to <- z_gid[vapply(z_gid, \(g) any(ir_stoch_parents(ir, g) %in% z_gid), logical(1))][1]
-    stop("marginalize: ", ir_row_name(ir, to), " depends on another element of ", z,
-      " (a Markov chain); summing over each element separately would be wrong, and chains (the forward ",
-      "algorithm) are not supported yet", call. = FALSE)
-  }
   z_decl <- unique(ir$row_decl[z_gid])
-  if (length(z_decl) != 1) stop("marginalize: ", z, " must come from a single declaration")
-  dz <- decls[[z_decl]]
-  multi <- identical(dz$dist, "dbern")
-  if (!multi && !dz$dist %in% c("dcat", "dcatlogit")) {
-    stop("marginalize: ", z, " must be dcat() or dcatlogit() (one class per unit) or dbern() (several binary ",
-      "attributes per unit)")
-  }
-  z_row <- z_gid - ir$gid0[z_decl]
   n_gid <- ir_n_rows(ir)
   label <- rep(NA_integer_, n_gid)
   state_tab <- NULL
   attr_of <- NULL
-  if (multi) {
-    tgt <- dz$lhs
-    one_attr <- is.call(tgt) && is.name(tgt[[3]]) &&
-      (length(tgt) == 3 || (length(tgt) == 4 && is.numeric(tgt[[4]]) && tgt[[4]] == 1))
-    if (!one_attr && (!is.call(tgt) || length(tgt) != 4 || !is.name(tgt[[3]]) || !is.name(tgt[[4]]))) {
-      stop("marginalize: write the attributes as ", z, "[i, k] ~ dbern(...), unit first and attribute second")
+  is_markov <- FALSE
+  markov_info <- NULL
+
+  # 檢查 z 內部是否有相依（例如一階離散馬可夫鏈 LTA / HMM：z[i, t] 依賴 z[i, t - 1]）
+  parent_map <- ir_adjacency(ir, "up")
+  z_parents <- lapply(z_gid, \(g) intersect(ir_stoch_parents(ir, g), z_gid))
+  has_chain <- any(lengths(z_parents) > 0L)
+
+  if (has_chain) {
+    # 驗證嚴格一階離散馬可夫鏈：每個節點至多 1 個同變數父節點、無環、且皆為 dcat/dcatlogit
+    if (any(lengths(z_parents) > 1L)) {
+      bad_g <- z_gid[which(lengths(z_parents) > 1L)[1L]]
+      stop("marginalize: ", ir_row_name(ir, bad_g), " depends on more than one element of ", z,
+        " (higher-order discrete chain is not supported)", call. = FALSE)
     }
-    um <- dz$grid[z_row, , drop = FALSE]
-    unit_val <- um[, index_col(dz, as.character(tgt[[3]]))]
-    attr_of <- if (one_attr) rep(1L, length(unit_val)) else as.integer(um[, index_col(dz, as.character(tgt[[4]]))])
-    n_attr <- length(unique(attr_of))
-    if (any(table(unit_val) != n_attr) || n_attr > 12) {
-      stop("marginalize: every unit needs the same attributes ", z, "[i, 1:K] (K <= 12)")
+    dists_z <- vapply(z_decl, \(kd) decls[[kd]]$dist, character(1))
+    if (!all(dists_z %in% c("dcat", "dcatlogit"))) {
+      stop("marginalize: Markov chain ", z, " must use dcat() or dcatlogit()", call. = FALSE)
     }
-    if (!identical(sort(unique(attr_of)), seq_len(n_attr))) {
-      stop("marginalize: the attribute index of ", z, "[i, k] must run over 1:K")
+    # 拓撲檢查確保無環並計算每個節點所屬單位與時間步
+    lev <- ir_row_levels(ir, z_gid)
+    init_idx <- which(lengths(z_parents) == 0L)
+    if (length(init_idx) == 0L) stop("marginalize: Markov chain ", z, " has no initial state", call. = FALSE)
+    par_idx <- vapply(z_parents, \(ps) if (length(ps) == 0L) 0L else match(ps[1L], z_gid), integer(1))
+    unit_of_z <- integer(length(z_gid))
+    unit_of_z[init_idx] <- seq_along(init_idx)
+    ord_z <- order(lev)
+    for (ii in ord_z) {
+      if (par_idx[ii] > 0L) unit_of_z[ii] <- unit_of_z[par_idx[ii]]
     }
-    label[z_gid] <- match(unit_val, unique(unit_val))
-    state_tab <- as.matrix(expand.grid(rep(list(0:1), n_attr)))
-    dimnames(state_tab) <- NULL
-    n_class <- nrow(state_tab)
-  } else {
+    # 每個父節點至多有一個子節點（嚴格線性鏈，不分岔）
+    non_zero_p <- par_idx[par_idx > 0L]
+    if (anyDuplicated(non_zero_p)) {
+      stop("marginalize: ", z, " branches instead of forming a first-order Markov chain", call. = FALSE)
+    }
+    # 推算狀態數 K（從初始宣告的第一列求值）
+    g0 <- z_gid[init_idx[1L]]
+    k0 <- ir$row_decl[g0]
+    d0 <- decls[[k0]]
+    z_row0 <- g0 - ir$gid0[k0]
     par_env <- if (exists("vec_fun")) list2env(vec_fun, parent = baseenv()) else baseenv()
     env <- list2env(c(ir$inputs, ir$values), parent = par_env)
-    prob <- as.list(dz$rhs)[[if (identical(dz$dist, "dcatlogit")) "z" else "prob"]]
-    n_class <- tryCatch(length(eval(prob, as.list(as.data.frame(dz$grid)[z_row[1], , drop = FALSE]), env)),
-      error = function(e) range_length(prob))
-    if (is.na(n_class) || n_class < 2) stop("marginalize: cannot tell the number of classes of ", z)
-    label[z_gid] <- seq_along(z_gid)
+    prob0 <- as.list(d0$rhs)[[if (identical(d0$dist, "dcatlogit")) "z" else "prob"]]
+    n_class <- tryCatch(length(eval(prob0, as.list(as.data.frame(d0$grid)[z_row0, , drop = FALSE]), env)),
+      error = function(e) range_length(prob0))
+    if (is.na(n_class) || n_class < 2L) stop("marginalize: cannot tell the number of states of Markov chain ", z, call. = FALSE)
+
+    label[z_gid] <- unit_of_z
+    is_markov <- TRUE
+    multi <- FALSE
+    markov_info <- list(
+      chain_order = 1L,
+      n_units = length(init_idx),
+      n_time = max(lev),
+      unit_of_z = unit_of_z,
+      time_of_z = lev,
+      init_gid = z_gid[init_idx],
+      trans_gid = z_gid[-init_idx],
+      parent_gid = ifelse(par_idx > 0L, z_gid[pmax(1L, par_idx)], NA_integer_)
+    )
+  } else {
+    if (length(z_decl) != 1L) stop("marginalize: ", z, " must come from a single declaration")
+    dz <- decls[[z_decl]]
+    multi <- identical(dz$dist, "dbern")
+    if (!multi && !dz$dist %in% c("dcat", "dcatlogit")) {
+      stop("marginalize: ", z, " must be dcat() or dcatlogit() (one class per unit) or dbern() (several binary ",
+        "attributes per unit)")
+    }
+    z_row <- z_gid - ir$gid0[z_decl]
+    if (multi) {
+      tgt <- dz$lhs
+      one_attr <- is.call(tgt) && is.name(tgt[[3]]) &&
+        (length(tgt) == 3 || (length(tgt) == 4 && is.numeric(tgt[[4]]) && tgt[[4]] == 1))
+      if (!one_attr && (!is.call(tgt) || length(tgt) != 4 || !is.name(tgt[[3]]) || !is.name(tgt[[4]]))) {
+        stop("marginalize: write the attributes as ", z, "[i, k] ~ dbern(...), unit first and attribute second")
+      }
+      um <- dz$grid[z_row, , drop = FALSE]
+      unit_val <- um[, index_col(dz, as.character(tgt[[3]]))]
+      attr_of <- if (one_attr) rep(1L, length(unit_val)) else as.integer(um[, index_col(dz, as.character(tgt[[4]]))])
+      n_attr <- length(unique(attr_of))
+      if (any(table(unit_val) != n_attr) || n_attr > 12) {
+        stop("marginalize: every unit needs the same attributes ", z, "[i, 1:K] (K <= 12)")
+      }
+      if (!identical(sort(unique(attr_of)), seq_len(n_attr))) {
+        stop("marginalize: the attribute index of ", z, "[i, k] must run over 1:K")
+      }
+      label[z_gid] <- match(unit_val, unique(unit_val))
+      state_tab <- as.matrix(expand.grid(rep(list(0:1), n_attr)))
+      dimnames(state_tab) <- NULL
+      n_class <- nrow(state_tab)
+    } else {
+      par_env <- if (exists("vec_fun")) list2env(vec_fun, parent = baseenv()) else baseenv()
+      env <- list2env(c(ir$inputs, ir$values), parent = par_env)
+      prob <- as.list(dz$rhs)[[if (identical(dz$dist, "dcatlogit")) "z" else "prob"]]
+      n_class <- tryCatch(length(eval(prob, as.list(as.data.frame(dz$grid)[z_row[1], , drop = FALSE]), env)),
+        error = function(e) range_length(prob))
+      if (is.na(n_class) || n_class < 2) stop("marginalize: cannot tell the number of classes of ", z)
+      label[z_gid] <- seq_along(z_gid)
+    }
   }
   child <- ir_adjacency(ir, "down")
   frontier <- z_gid
   while (length(frontier) > 0) {
     to <- unlist(child[frontier], use.names = FALSE)
     from <- rep(frontier, lengths(child[frontier]))
+    # 馬可夫鏈內部節點已有單位標籤，不重複觸發衝突
+    if (is_markov) {
+      keep_e <- !(to %in% z_gid)
+      to <- to[keep_e]
+      from <- from[keep_e]
+      if (length(to) == 0L) break
+    }
     la <- label[from]
     n_lab <- tapply(la, to, \(x) length(unique(x)))
     clash <- c(to[!is.na(label[to]) & label[to] != la], as.integer(names(n_lab)[n_lab > 1]))
@@ -130,13 +192,14 @@ marg_setup <- function(ir, z) {
     }
   }
   list(z = z, z_decl = z_decl, z_gid = z_gid, n_class = n_class, n_grp = length(unique(label[z_gid])),
-    label = label, block_decl = block_decl, multi = multi, state_tab = state_tab, attr_of = attr_of)
+    label = label, block_decl = block_decl, multi = multi, state_tab = state_tab, attr_of = attr_of,
+    is_markov = is_markov, markov = markov_info)
 }
 
-check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_par) {
+check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_par, ordered_par = character()) {
   var_names <- names(ir$vars)
   layers <- list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, log_par = log_par,
-    pd_par = pd_par)
+    pd_par = pd_par, ordered_par = ordered_par)
   for (lay in names(layers)) {
     bad <- setdiff(layers[[lay]], var_names)
     if (length(bad) > 0) {
@@ -161,7 +224,7 @@ check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_p
       }
     }
   }
-  for (lay in c("log_par", "pd_par")) {
+  for (lay in c("log_par", "pd_par", "ordered_par")) {
     outside <- setdiff(layers[[lay]], fixed)
     if (length(outside) > 0) {
       stop(sprintf("jaba: `%s` must be a subset of `fixed`; %s is not in `fixed`", lay,
@@ -170,6 +233,9 @@ check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_p
   }
   both_tr <- intersect(log_par, pd_par)
   if (length(both_tr) > 0) stop("jaba: ", paste(both_tr, collapse = ", "), " is in both `log_par` and `pd_par`",
+    call. = FALSE)
+  both_ord <- intersect(ordered_par, c(log_par, pd_par))
+  if (length(both_ord) > 0) stop("jaba: ", paste(both_ord, collapse = ", "), " is in both `ordered_par` and `log_par`/`pd_par`",
     call. = FALSE)
   placed <- unlist(main)
   target_of <- vapply(ir$decls, `[[`, character(1), "target")

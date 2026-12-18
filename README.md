@@ -1,23 +1,32 @@
 # jaba.ir
 
-**Layer 1 frontend and intermediate representation (IR) for the `jaba` ecosystem (`jaba` / `jaba.torch`).**
+**Layer 1 DSL frontend and intermediate representation (IR) for the `jaba` ecosystem (`jaba` and `jaba.torch`).**
 
-`jaba.ir` provides a single, backend-agnostic embedded DSL, graph-level IR, parameter transform planner, and pure-R static sparse AST lowering layer shared across compute backends (R `torch` via [`jaba.torch`](https://github.com/jiewenTsai/jaba.torch) and `RTMB` via `jaba`).
+`jaba.ir` cleanly separates two compiler layers:
+- **`jaba` DSL (Frontend)**: A PyMC/Stan-style vectorized R model language (`jaba_model()`, `dsl_set_inference()`, `dsl_translate()`) built around *"one obvious way, fail fast"*.
+- **`jaba` IR (Middle-end)**: A backend-agnostic graph intermediate representation (`ir_compile()`, `ir_layer()`, `transform_plan()`, `ir_validate()`) shared across `jaba` (`RTMB` + `anvl`) and [`jaba.torch`](https://github.com/jiewenTsai/jaba.torch) (R `torch`).
 
-## Features
+## Features (DSL v2 / IR `0.2.0`)
 
-- **Embedded Model DSL (`jaba_model()`, `dsl_translate()`)**
-  - BUGS-like declarative syntax directly in R with `~` (stochastic) and `<-` (deterministic) statements.
-  - Built-in support for `mixture()` (single-outcome and joint multi-outcome finite mixtures), standalone `loglik(expr)`, `cut()` modular boundaries, `flat()` / `half_flat()` improper priors, censoring, truncation, and link functions.
-  - One-obvious-way normalization of distribution parameterizations and index ranges.
-- **Graph IR & Layer Planning (`ir_compile()`, `ir_layer()`, `transform_plan()`)**
-  - Topological sorting and strongly connected component checks (`scc_topo()`, `ir_topo_order()`).
-  - Automatic separation of outer hyperparameters, latent random effects, discrete latent classes, and observed likelihood nodes (`ir_layer()`, `check_layers()`).
-  - Unconstrained parameter transform planning (`transform_plan()`, `transform_values()`) for positive, bounded, simplex, and LKJ/correlation parameters.
-- **Pure-R Static Sparse AST Lowering**
-  - `ir_lower_linear()`, `ir_lower_scale()`, and `ir_lower_x()` lower affine/mixed-effects expressions to sparse index maps without runtime tape overhead.
-- **Dual-Backend Contract**
-  - `ir_validate()` and `ir_to_rtmb()` validate and emit backend-neutral structures with zero coupling to `torch` or `RTMB`.
+- **One-Obvious-Way Embedded DSL (`jaba_model()`, `dsl_translate()`)**
+  - Arbitrary-order composable pipes (`|> fix()`, `|> tie()`, `|> ordered()`, `|> cut()`, `|> censor()`, `|> quadrature()`, `|> grid()`, `|> laplace()`, `|> enumerate()`, `|> vi()`, `|> latent()`) with fail-fast duplicate and conflict detection.
+  - Strict mode (`strict = TRUE`, default; legacy escape hatch `options(jaba.ir.strict = FALSE)`):
+    - Explicit `observed = TRUE` on observed stochastic statements.
+    - Closed lexical scope (`data` + `coords` only; no silent `.GlobalEnv` leakage).
+    - Canonical R link functions (`plogis`, `pnorm`, `qlogis`, `qnorm`).
+    - Required `|> ordered()` on free cutpoints of `ordered_logistic()` and `ordered_probit()`.
+  - General $K$-component finite mixtures (`y ~ mixture(w, d1, ..., dK, observed = TRUE)` and joint `c(y, rt) ~ mixture(w, { ... }, ..., observed = TRUE)`) and custom `loglik()`.
+- **Psychometric Primitives & Dimensional Safety**
+  - `|> ordered(axis = )`: stick-breaking ascending transform with exact log-Jacobian for 1D/2D/3D cutpoints.
+  - `|> tie(map)`: equality constraints composable with `|> fix()` and `|> ordered()`, lowering to one canonical free parameter per constraint group (zero prior double-counting).
+  - `multi_normal(mu, sd = s, corr = R)`: direct covariance construction from `lkj_corr()` and SD vectors.
+  - PyMC-style named dimensions and `coords` (`dim = c("person", "item")` or `dim = c(person = N, item = J)`) with named-axis 2D/3D broadcasting.
+  - 3D parameter arrays (`cut[item, , group]`), multi-variable `enumerate()` (Multilevel LCA), and first-order discrete Markov chains `markov(init, trans, dim = c(N, T)) |> enumerate()` (LTA / HMM).
+- **Model–Inference Decoupling**
+  - Declare algorithm-agnostic latent variables with `|> latent()` and assign or switch strategies via `dsl_set_inference(model, ...)` or `dsl_translate(..., inference = list(...))`.
+- **Graph IR, Layer Planning & Static AST Lowering**
+  - Topological sorting, SCC checks, unconstrained transforms (`identity`, `log`, `logit`, `simplex`, `ordered`, `pd`), and pure-R static sparse AST lowering (`ir_lower_linear()`, `ir_lower_scale()`, `ir_lower_x()`).
+  - Zero coupling to `torch` or `RTMB` (imports only `stats` and `utils`; requires R >= 4.4.0).
 
 ## Installation
 
@@ -30,14 +39,13 @@ install.packages("jaba.ir", repos = c("https://jiewentsai.r-universe.dev", "http
 remotes::install_github("jiewenTsai/jaba.ir")
 ```
 
-Requires R (>= 4.4.0) with no compiled dependencies (imports only `stats` and `utils`).
-
 ## Ecosystem Architecture
 
 ```text
-Layer 1: jaba.ir     — Embedded DSL, Graph IR, Transforms, Static AST Lowering
-Layer 2: lumos    — Strict float64 R torch Primitives, Densities & Differentiable Posteriors
-Layer 3: jaba.torch  — Pure R torch Inference Engine (ELGM, Quadrature, Laplace/Schur, GVA, Cut/SMI)
+Layer 1: jaba.ir     — Embedded DSL Frontend + Graph IR + Transforms + Static AST Lowering
+Layer 2: lumos       — Strict float64 R torch Primitives, Densities & Differentiable Posteriors
+Layer 3: jaba.torch  — Academic R torch Inference Engine (ELGM, Batched MALA, Quadrature, Cut/SMI)
+Layer 3: jaba        — High-Performance RTMB + anvl Engine (MHRM, Laplace, Schur, Multi-Method)
 ```
 
 ## License
