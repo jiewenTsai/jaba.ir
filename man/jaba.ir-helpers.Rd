@@ -73,6 +73,7 @@
 \alias{ir_est_elems}
 \alias{ir_fill_value}
 \alias{ir_flatten}
+\alias{ir_fun_env}
 \alias{ir_index_refs}
 \alias{ir_latent_rows}
 \alias{ir_lhs_var}
