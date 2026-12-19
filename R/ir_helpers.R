@@ -280,8 +280,9 @@ check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_p
   both_tr <- intersect(log_par, pd_par)
   if (length(both_tr) > 0) stop("jaba: ", paste(both_tr, collapse = ", "), " is in both `log_par` and `pd_par`",
     call. = FALSE)
-  both_ord <- intersect(ordered_par, c(log_par, pd_par))
-  if (length(both_ord) > 0) stop("jaba: ", paste(both_ord, collapse = ", "), " is in both `ordered_par` and `log_par`/`pd_par`",
+  # ordered_par + log_par 組合為正值有序變換（positive-ordered，見 transform_plan）；僅禁止與 pd_par 重疊
+  both_ord <- intersect(ordered_par, pd_par)
+  if (length(both_ord) > 0) stop("jaba: ", paste(both_ord, collapse = ", "), " is in both `ordered_par` and `pd_par`",
     call. = FALSE)
   placed <- unlist(main)
   target_of <- vapply(ir$decls, `[[`, character(1), "target")

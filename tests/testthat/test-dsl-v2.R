@@ -830,3 +830,101 @@ test_that("Audit P1-4 & P2-5: inference spec method='vi'/fixed and multi-LHS log
   })
   expect_error(dsl_translate(m_unused_lhs, dat), "LHS variable\\(s\\) rt are not used")
 })
+
+# --- Carbon Full-Stack Adversarial Audit Regressions (E35) ---
+
+test_that("Carbon P0-1: dsl_vec_expr disambiguates category [1:K] vs observation [i] when N == K", {
+  # Mode A: N == K == 3 with named cat coord and unnamed per-obs covariate x
+  mA <- jaba_model({
+    alpha ~ normal(0, 2, dim = "cat")
+    beta  ~ normal(0, 2, dim = "cat")
+    y ~ categorical(logit = alpha + beta * x, observed = TRUE)
+  })
+  trA <- dsl_translate(mA, list(x = c(-1, 0, 1), y = 1:3),
+    coords = list(person = paste0("p", 1:3), cat = paste0("c", 1:3)))
+  codeA <- paste(deparse(trA$code), collapse = " ")
+  expect_match(codeA, "x\\[i\\]")
+  expect_no_match(codeA, "x\\[1L:3L\\]")
+
+  # Mode B: N == K == 2 with 2D slice + 1D category shift vector delta
+  mB <- jaba_model({
+    alpha ~ normal(0, 2, dim = c("item", "cat"))
+    delta ~ normal(0, 1, dim = "cat")
+    y ~ categorical(logit = alpha[item, ] + delta, observed = TRUE)
+  })
+  trB <- dsl_translate(mB, list(item = 1:2, y = c(1L, 2L)),
+    coords = list(obs = 1:2, item = 1:2, cat = 1:2))
+  codeB <- paste(trimws(deparse(trB$code, width.cutoff = 500L)), collapse = " ")
+  expect_match(codeB, "delta\\[1L:2L\\]")
+})
+
+test_that("Carbon P0-5: factor and character index columns map to coords order instead of alphabetical factor codes", {
+  coords <- list(person = c("Bob", "Alice", "Carol"))
+  p_chr <- c(rep("Bob", 2), rep("Alice", 2), rep("Carol", 2))
+  p_fac <- factor(p_chr) # alphabetical levels: Alice=1, Bob=2, Carol=3
+  y <- c(3, 3, -3, -3, 0, 0)
+  m <- jaba_model({
+    alpha ~ normal(0, 5, dim = "person")
+    y ~ normal(alpha[p], 0.5, observed = TRUE)
+  })
+  tr_fac <- dsl_translate(m, list(p = p_fac, y = y), coords = coords)
+  expect_equal(tr_fac$data$p, c(1L, 1L, 2L, 2L, 3L, 3L))
+  tr_chr <- dsl_translate(m, list(p = p_chr, y = y), coords = coords)
+  expect_equal(tr_chr$data$p, c(1L, 1L, 2L, 2L, 3L, 3L))
+  expect_error(
+    dsl_translate(m, list(p = c("Bob", "Unknown"), y = c(1, 2)), coords = coords),
+    "not in `coords\\$person`"
+  )
+})
+
+test_that("Carbon P1-1: positive + ordered transform (log_par + ordered_par) enforces 0 < x_1 < x_2", {
+  vt <- value_tr$ordered
+  info_pos <- list(blocks = list(1:3), positive = TRUE)
+  th <- c(-1.5, -0.5, 0.2)
+  bw <- vt$backward(th, numeric(3), info_pos)
+  expect_true(all(bw$x > 0) && all(diff(bw$x) > 0))
+  expect_equal(bw$jac, sum(th))
+  expect_equal(vt$forward(bw$x, info_pos, "s"), th)
+})
+
+test_that("Carbon P1-2: 3D markov() trans cube (T - 1 == K) respects dimnames and rejects ambiguous cubes", {
+  P <- array(1 / 3, dim = c(3, 3, 3), dimnames = list(step = 1:3, from = 1:3, to = 1:3))
+  P[1, , ] <- matrix(c(0.9, 0.05, 0.05, 0.05, 0.9, 0.05, 0.05, 0.05, 0.9), 3, 3, byrow = TRUE)
+  m <- jaba_model({
+    z ~ markov(init = c(1 / 3, 1 / 3, 1 / 3), trans = P, dim = c(2, 4)) |> enumerate()
+    y ~ normal(z[pid, tid], 1, observed = TRUE)
+  })
+  tr <- dsl_translate(m, list(P = P, pid = rep(1:2, each = 4), tid = rep(1:4, 2), y = rnorm(8)))
+  code_txt <- paste(trimws(deparse(tr$code, width.cutoff = 500L)), collapse = " ")
+  expect_match(code_txt, "P\\[t - 1L, z\\[i, t - 1L\\], 1L:3L\\]")
+})
+
+test_that("Carbon P1-5 & P2-3: mixture() with NA observations compiles cleanly; strict ordered_logistic checks axis & compound cutpoints", {
+  m_mix <- jaba_model({
+    w  ~ dirichlet(c(1, 1))
+    mu ~ normal(0, 3, dim = 2) |> ordered()
+    y  ~ mixture(w, normal(mu[1], 1), normal(mu[2], 1), observed = TRUE)
+  })
+  dat_na <- list(y = c(-1.2, NA_real_, 1.5))
+  tr_na <- dsl_translate(m_mix, dat_na)
+  dat_comp <- utils::modifyList(dat_na, tr_na$data)
+  ir_na <- ir_compile(tr_na$code, c(dat_comp, tr_na$constants))
+  ir_na <- ir_layer(ir_na, dat_comp, fixed = c("w", "mu"), ordered_par = tr_na$ordered)
+  expect_silent(ir_validate(ir_na))
+  ll_rows <- ir_var_rows(ir_na, ".jaba_ll_1")
+  expect_equal(ir_na$row_obs[ll_rows], c(TRUE, FALSE, TRUE))
+
+  # P2-3: wrong ordered(axis = 1) sliced on axis 2
+  m_ax <- jaba_model({
+    cut ~ normal(0, 2, dim = c(3, 2)) |> ordered(axis = 1)
+    y ~ ordered_logistic(0, cutpoints = cut[item, ], observed = TRUE)
+  })
+  expect_error(dsl_translate(m_ax, list(item = 1:3, y = 1:3), strict = TRUE), "slices axis 2, but `cut` is ordered along axis 1")
+
+  # P2-3: unordered parameter wrapped in + 0
+  m_cp <- jaba_model({
+    cut_raw ~ normal(0, 2, dim = c(3, 2))
+    y ~ ordered_logistic(0, cutpoints = cut_raw[item, ] + 0, observed = TRUE)
+  })
+  expect_error(dsl_translate(m_cp, list(item = 1:3, y = 1:3), strict = TRUE), "must be constrained with")
+})

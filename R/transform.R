@@ -59,16 +59,23 @@ value_tr <- list(
       }))
     }
   ),
-  # 嚴格遞增有序向量（GRM / 有序 SEM 切點）：每個長度 m 的區塊
-  # x_1 = th_1, x_k = x_{k-1} + exp(th_k) (k = 2..m)，Jacobian 為 sum_{k=2}^m th_k（同 Stan ordered 變換）
+  # 嚴格遞增有序向量（GRM / 有序 SEM 切點，或 positive = TRUE 時嚴格正且遞增 0 < x_1 < ... < x_m）：
+  # 一般 ordered：x_1 = th_1, x_k = x_{k-1} + exp(th_k) (k = 2..m)，Jacobian = sum_{k=2}^m th_k
+  # 正值 ordered（positive = TRUE）：x_1 = exp(th_1), x_k = x_{k-1} + exp(th_k)，Jacobian = sum_{k=1}^m th_k
   ordered = list(
     backward = function(th, x, info) {
       off <- 0L
       jac <- 0
+      is_pos <- isTRUE(info$positive)
       for (pos in info$blocks) {
         m <- length(pos)
         th_b <- th[off + seq_len(m)]
-        cur <- th_b[1L]
+        if (is_pos) {
+          cur <- exp(th_b[1L])
+          jac <- jac + th_b[1L]
+        } else {
+          cur <- th_b[1L]
+        }
         x[pos[1L]] <- cur
         if (m > 1L) {
           for (k in 2L:m) {
@@ -83,12 +90,17 @@ value_tr <- list(
       list(x = x, jac = jac)
     },
     forward = function(x, info, v) {
+      is_pos <- isTRUE(info$positive)
       unlist(lapply(info$blocks, \(pos) {
         vals <- as.numeric(x)[pos]
         if (anyNA(vals) || (length(vals) > 1L && any(diff(vals) <= 0))) {
           stop("jaba: `", v, "` (ordered) needs strictly ascending starting values in `inits`", call. = FALSE)
         }
-        if (length(vals) == 1L) vals else c(vals[1L], log(diff(vals)))
+        if (is_pos && any(vals <= 0)) {
+          stop("jaba: `", v, "` (positive ordered) needs strictly positive starting values in `inits`", call. = FALSE)
+        }
+        first_v <- if (is_pos) log(vals[1L]) else vals[1L]
+        if (length(vals) == 1L) first_v else c(first_v, log(diff(vals)))
       }))
     }
   ),
@@ -193,9 +205,9 @@ transform_plan <- function(ir, fixed, log_par, pd_par, idx, ordered_par = list()
     stop("jaba: `", bad_logit_log[1], "` has a dbeta() prior and is estimated on the logit scale automatically; ",
       "remove it from `log_par`", call. = FALSE)
   }
-  bad_ord <- intersect(ord_names, c(log_par, pd_par, simplex_par, logit_par))
+  bad_ord <- intersect(ord_names, c(pd_par, simplex_par, logit_par))
   if (length(bad_ord) > 0) {
-    stop("jaba: `", bad_ord[1], "` is marked `ordered` and cannot also be log/pd/simplex/logit transformed",
+    stop("jaba: `", bad_ord[1], "` is marked `ordered` and cannot also be pd/simplex/logit transformed",
       call. = FALSE)
   }
   lapply(setNames(fixed, fixed), \(v) {
@@ -213,7 +225,8 @@ transform_plan <- function(ir, fixed, log_par, pd_par, idx, ordered_par = list()
       dims <- ir$vars[[v]]$dims
       entry <- if (is.list(ordered_par)) ordered_par[[v]] else NULL
       blks <- if (is.list(entry) && !is.null(entry$blocks)) entry$blocks else ordered_blocks(dims, axis = ord_axes[[v]])
-      return(list(kind = "ordered", info = list(blocks = blks, axis = ord_axes[[v]])))
+      is_pos_ord <- (v %in% log_par) || (is.list(entry) && isTRUE(entry$positive))
+      return(list(kind = "ordered", info = list(blocks = blks, axis = ord_axes[[v]], positive = is_pos_ord)))
     }
     list(kind = if (v %in% log_par) "log" else "identity", info = list(idx = idx[[v]]))
   })
