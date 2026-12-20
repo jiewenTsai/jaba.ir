@@ -666,7 +666,7 @@ ir_builtin_funs <- list(
 )
 
 ir_fun_env <- function() {
-  vf <- if (exists("vec_fun", mode = "list")) get("vec_fun", mode = "list") else ir_builtin_funs
+  vf <- jaba_table("fun") %||% ir_builtin_funs
   reg_fun <- getOption("jaba.ir.custom_funs", list())
   list2env(utils::modifyList(vf, reg_fun), parent = baseenv())
 }
@@ -689,7 +689,11 @@ ir_row_logdens <- function(ir, g, values = ir$values) {
   arg_names <- names(ir_dist_args(d))
   args <- lapply(stats::setNames(arg_names, arg_names), \(nm) ir_row_param(ir, g, nm, values))
   x <- values[[d$target]][ir_row_elems(ir, g)]
-  sum(do.call(vec_dist[[d$dist]], c(list(x), args)))
+  vd <- jaba_table("dist")
+  if (is.null(vd[[d$dist]])) {
+    stop(sprintf("jaba.ir: the log density of a %s() row needs the jaba package (its density table)", d$dist), call. = FALSE)
+  }
+  sum(do.call(vd[[d$dist]], c(list(x), args)))
 }
 
 # 變數 vars 往下（經過隨機列也繼續）碰到的資料列（同 nimble 的 getDependencies(dataOnly = TRUE, downstream = TRUE)）

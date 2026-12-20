@@ -928,3 +928,20 @@ test_that("Carbon P1-5 & P2-3: mixture() with NA observations compiles cleanly; 
   })
   expect_error(dsl_translate(m_cp, list(item = 1:3, y = 1:3), strict = TRUE), "must be constrained with")
 })
+
+test_that("a data covariate of length N is never taken as the K class logits (no category axis)", {
+  # 0.2.0 的 N == K 回退曾把 z 譯成 z[1:K]：每個人拿到整個 z 當 logit（2026-12-21 修正）
+  dat <- list(y = rep(0:1, 15), person = rep(1:5, 6), n = 5, z = c(-1, -0.5, 0, 0.5, 1), k01 = c(0, 1))
+  expect_error(dsl_translate(jaba_model({
+    g0 ~ normal(0, 5)
+    cls ~ categorical(logit = g0 + z, dim = n) |> enumerate()
+    y ~ bernoulli(p = 0.5 + 0 * cls[person], observed = TRUE)
+  }), dat), "needs a slice")
+  # 寫成 k01 * (g0 + z)（k01 = c(0, 1) 給類別軸）才對：z 逐人，k01 是兩個類別
+  code <- paste(deparse(dsl_translate(jaba_model({
+    g0 ~ normal(0, 5)
+    cls ~ categorical(logit = k01 * (g0 + z), dim = n) |> enumerate()
+    y ~ bernoulli(p = 0.5 + 0 * cls[person], observed = TRUE)
+  }), dat)$code, width.cutoff = 500L), collapse = " ")
+  expect_match(code, "k01[1L:2L] * (g0 + z[i])", fixed = TRUE)
+})

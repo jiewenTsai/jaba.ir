@@ -66,7 +66,8 @@ dist_spec <- list(
 dist_spec_of <- function(dist) {
   spec <- dist_spec[[dist]]
   if (!is.null(spec)) return(spec)
-  fn <- .jaba_reg$dist[[dist]]
+  reg <- jaba_side(".jaba_reg")
+  fn <- if (!is.null(reg)) reg$dist[[dist]]
   if (is.null(fn)) {
     stop(sprintf("jaba: unknown distribution %s(); add it with jaba_register(dist = )", dist), call. = FALSE)
   }

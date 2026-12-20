@@ -1063,8 +1063,9 @@ dsl_vec_expr <- function(e, ctx, n, i, label) {
     if (!allow_n_as_k) return(FALSE)
     # allow_n_as_k 回退（N == K 且無切片）：若同時含模型參數與觀測資料欄位（如 alpha + beta * x），
     # 僅將模型參數視為 [1:K] 類別向量，資料共變項 x 維持逐觀測 x[i]
-    if (has_nondata_n && has_data_n) return(!(vn %in% ctx$data_names))
-    TRUE
+    # 資料欄位在這個回退裡一律維持逐觀測：沒有類別軸的線索時，長度 N 的資料是共變項，不是 K 個類別的值
+    # （0.2.0 曾把 categorical(logit = g0 + z) 的 z 當成 z[1:K]，每個人拿到整個 z 當 logit，靜默算錯；2026-12-21）
+    !(vn %in% ctx$data_names)
   }
 
   run_walk <- function(allow_n_as_k = FALSE) {
