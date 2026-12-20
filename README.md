@@ -25,7 +25,7 @@
 - **Model–Inference Decoupling**
   - Declare algorithm-agnostic latent variables with `|> latent()` and assign or switch strategies via `dsl_set_inference(model, ...)` or `dsl_translate(..., inference = list(...))`.
 - **Graph IR, Layer Planning & Static AST Lowering**
-  - Topological sorting, SCC checks, unconstrained transforms (`identity`, `log`, `logit`, `simplex`, `ordered`, `pd`), and pure-R static sparse AST lowering (`ir_lower_linear()`, `ir_lower_scale()`, `ir_lower_x()`).
+  - Topological sorting, SCC checks, unconstrained transforms (`identity`, `log`, `logit`, `simplex`, `ordered`, `pd`). The unused static sparse AST lowering (`ir_lower_*()`) was archived to `jaba.torch-legacy` in 0.2.1.
   - Zero coupling to `torch` or `RTMB` (imports only `stats` and `utils`; requires R >= 4.4.0).
 
 ## Installation

@@ -1,16 +1,17 @@
 Package: jaba.ir
-Title: Model Interface, Graph IR, Transforms, and Static AST Lowering for jaba
-Version: 0.2.0
+Title: Model Interface, Graph IR, and Transforms for jaba
+Version: 0.2.1
 Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
 Description: Provides the embedded model DSL frontend, graph-level intermediate
-    representation (IR), layer/transform planning, and pure-R static sparse AST
-    lowering shared by RTMB ('jaba') and R torch ('jaba.torch') backends.
+    representation (IR), and layer/transform planning shared by the RTMB
+    ('jaba') and R torch ('jaba.torch') backends.
 Depends:
     R (>= 4.4.0)
 Imports:
     stats,
     utils
 Suggests:
+    RTMB,
     testthat (>= 3.0.0)
 License: GPL (>= 3)
 Encoding: UTF-8
