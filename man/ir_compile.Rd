@@ -3,8 +3,6 @@
 \alias{bugs_ir}
 \alias{ir_layer}
 \alias{ir_validate}
-\alias{ir_to_rtmb}
-\alias{transform_plan}
 \alias{transform_values}
 \title{Compile and Plan the jaba Intermediate Representation (IR)}
 \description{
@@ -25,10 +23,8 @@ ir_layer(
   ordered_par = list(),
   bayes = FALSE
 )
-transform_plan(ir, fixed, log_par, pd_par, idx, ordered_par = list())
 transform_values(ir, p, values = ir$values)
 ir_validate(ir)
-ir_to_rtmb(model)
 }
 \arguments{
 \item{code}{A quoted \code{\{ ... \}} AST block.}
@@ -39,10 +35,8 @@ ir_to_rtmb(model)
 \item{log_par, pd_par}{Character vectors of positive-constrained (\code{log}) and positive-definite matrix (\code{pd}) parameters in \code{fixed}.}
 \item{ordered_par}{Character vector or named list specifying strictly ascending (\code{ordered}) parameters and optional axis/blocks metadata (e.g. \code{tr$ordered}).}
 \item{bayes}{Logical; whether priors on \code{fixed} parameters enter the objective.}
-\item{idx}{Named list of estimated linear element indices per variable.}
 \item{p}{Named numeric vector of unconstrained parameter values.}
 \item{values}{Optional list of current IR variable values.}
-\item{model}{A built RTMB model wrapper containing \code{$ir} and \code{$obj}.}
 }
 \value{
 An IR object containing declarations, variable table, topological order, row-level dependency graph, and (after \code{ir_layer()}) layer and transform plans.
