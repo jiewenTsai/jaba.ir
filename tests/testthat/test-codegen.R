@@ -1,0 +1,177 @@
+# jaba_to_stan()／jaba_to_pymc()（2026-12-21 由 jaba2ppl 原型併入；交接 HANDOFF_jaba2ppl_to_jaba_ir.md 第 5 節 A 層，
+# 加上有 jaba-golden 時的 golden 回歸與有 stanc／Python 時的語法檢查）
+
+small_irt <- function() {
+  set.seed(11)
+  list(N = 20L, J = 3L, person = rep(1:20, 3), item = rep(1:3, each = 20), y = rbinom(60, 1, 0.5))
+}
+
+test_that("syntax without a full-Bayes translation stops with a message", {
+  dat <- small_irt()
+  st <- function(m, d = dat) jaba_to_stan(m, d)
+  py <- function(m, d = dat) jaba_to_pymc(m, d)
+  m_cut <- jaba_model({
+    a ~ normal(0, 1)
+    b ~ normal(0, 1) |> cut()
+    y ~ bernoulli(logit = a + b, observed = TRUE)
+  })
+  expect_error(st(m_cut), "`\\|> cut\\(\\)` on `b` is not supported")
+  expect_error(py(m_cut), "`\\|> cut\\(\\)` on `b` is not supported")
+  expect_error(st(jaba_model({
+    a ~ normal(0, 1, dim = J) |> tie(c(1, 1, 2))
+    y ~ bernoulli(logit = a[item], observed = TRUE)
+  })), "`\\|> tie\\(\\)` on `a` is not supported")
+  # mixture() 剖析後是 loglik 加 s$mixture；原型漏掉它，報「cannot translate NULL」
+  expect_error(st(jaba_model({
+    w ~ beta(1, 1)
+    m1 ~ normal(0, 1)
+    m2 ~ normal(0, 1)
+    x ~ mixture(w, normal(m1, 1), normal(m2, 1), observed = TRUE)
+  }), list(x = rnorm(10))), "mixture\\(\\) is not supported")
+  expect_error(st(jaba_model({
+    S ~ wishart(nu = 4, Sigma = I2)
+    x ~ multi_normal(zero, prec = S, observed = TRUE)
+  }), list(x = matrix(rnorm(20), 10), I2 = diag(2), zero = c(0, 0))), "wishart\\(\\)` is not supported")
+  expect_error(st(jaba_model({
+    p ~ beta(1, 1)
+    z1 ~ bernoulli(p, dim = N) |> enumerate()
+    z2 ~ bernoulli(p, dim = N) |> enumerate()
+    y ~ bernoulli(logit = z1[person] + z2[person], observed = TRUE)
+  })), "multiple `\\|> enumerate\\(\\)` variables")
+  expect_error(st(jaba_model({
+    p ~ beta(1, 1)
+    al ~ bernoulli(p, dim = c(N, 7)) |> enumerate()
+    y ~ bernoulli(logit = al[person, 1], observed = TRUE)
+  })), "K = 7 \\(> 6")
+})
+
+test_that("a small model translates: supports, non-centering, keywords, abs, powers, 0-based indices", {
+  dat <- small_irt()
+  m <- jaba_model({
+    lambda ~ lognormal(0, 0.5, dim = J)
+    b ~ normal(0, 2, dim = J)
+    s ~ half_normal(1)
+    theta ~ normal(0, s, dim = N) |> quadrature()
+    y ~ bernoulli(logit = lambda[item] * abs(theta[person]) - pow(b[item], 2), observed = TRUE)
+  })
+  st <- jaba_to_stan(m, dat)
+  expect_named(st, c("code", "data"))
+  expect_match(st$code, "vector<lower=0>[J] lambda;", fixed = TRUE)
+  expect_match(st$code, "real<lower=0> s;", fixed = TRUE)
+  expect_match(st$code, "vector[N] theta = 0.0 + s * z_theta;", fixed = TRUE)
+  expect_match(st$code, "z_theta ~ std_normal();", fixed = TRUE)
+  expect_match(st$code, "abs(theta[person])", fixed = TRUE)
+  expect_false(grepl("fabs(", st$code, fixed = TRUE))
+  expect_match(st$code, "b[item] .^ 2.0", fixed = TRUE)
+  expect_identical(st$data$n_y, 60L)
+  # 中心化
+  expect_false(grepl("z_theta", jaba_to_stan(m, dat, noncentered = FALSE)$code, fixed = TRUE))
+
+  py <- jaba_to_pymc(m, dat, data_file = "irt.json")
+  expect_match(py$code, 'with open("irt.json") as f:', fixed = TRUE)
+  # Python 保留字：變數 lambda_，PyMC 名稱仍是 "lambda"
+  expect_match(py$code, 'lambda_ = pm.LogNormal("lambda"', fixed = TRUE)
+  expect_match(py$code, 'person_idx = data["person"].astype("int64") - 1', fixed = TRUE)
+  expect_match(py$code, "pm.math.abs(theta[person_idx])", fixed = TRUE)
+  expect_match(py$code, "b[item_idx] ** 2.0", fixed = TRUE)
+})
+
+test_that("strict follows jaba.ir.strict, and write_pymc_data drops NA columns", {
+  dat <- small_irt()
+  m_old <- structure(list(expr = quote({
+    a ~ normal(0, 1)
+    y ~ bernoulli(p = inv_logit(a), observed = TRUE)
+  })), class = "jaba_dsl")
+  expect_error(jaba_to_stan(m_old, dat), "plogis")
+  old <- options(jaba.ir.strict = FALSE)
+  on.exit(options(old), add = TRUE)
+  expect_match(jaba_to_stan(m_old, dat)$code, "y ~ bernoulli")
+  options(old)
+
+  skip_if_not_installed("jsonlite")
+  f <- tempfile(fileext = ".json")
+  expect_identical(write_pymc_data(list(a = 1:3, m = matrix(1:4, 2), mask = c(1, NA)), f), f)
+  back <- jsonlite::read_json(f, simplifyVector = TRUE)
+  expect_named(back, c("a", "m"))
+  expect_equal(back$m, matrix(1:4, 2))
+})
+
+test_that("the six reference models translate to Stan and PyMC", {
+  cs <- j2p_cases()
+  for (nm in names(cs)) {
+    st <- jaba_to_stan(cs[[nm]]$model, cs[[nm]]$data)
+    py <- jaba_to_pymc(cs[[nm]]$model, cs[[nm]]$data)
+    expect_true(nzchar(st$code) && grepl("model {", st$code, fixed = TRUE), info = nm)
+    expect_true(grepl("with pm.Model() as model:", py$code, fixed = TRUE), info = nm)
+    expect_false(any(vapply(st$data, anyNA, logical(1))), info = nm)
+  }
+  # 旗艦型 c：相關矩陣的 lkj_corr 先驗要在
+  expect_match(jaba_to_stan(cs$t2_flagc$model, cs$t2_flagc$data)$code, "lkj_corr", fixed = TRUE)
+  # GRM：矩陣切點逐列
+  expect_match(jaba_to_stan(cs$t3_grm$model, cs$t3_grm$data)$code, "ordered_logistic", fixed = TRUE)
+})
+
+# ---- jaba-golden（有原始 golden 資料時） ----
+golden_dir <- function() {
+  d <- Sys.getenv("JABA_GOLDEN_DIR", "/home/jw/Documents/ClaudePlayUbuntu/lab20261214/repos/jaba-golden/golden")
+  if (dir.exists(file.path(d, "cases"))) d else ""
+}
+golden_case <- function(id) {
+  cs <- readRDS(file.path(golden_dir(), "cases", paste0(id, ".rds")))
+  a <- cs$args
+  dat <- a$data
+  if (is.null(dat) && length(a) >= 2L && is.list(a[[2]])) dat <- a[[2]]
+  m <- a[[1]]
+  if (!inherits(m, "jaba_dsl")) m <- structure(list(expr = m), class = "jaba_dsl")
+  list(model = m, data = dat %||% list())
+}
+
+test_that("golden regressions: sizes, fix(), censoring, enumerate indexing, pow() in prod()", {
+  skip_if(golden_dir() == "", "jaba-golden not found (set JABA_GOLDEN_DIR)")
+  tr <- function(id, f) { g <- golden_case(id); f(g$model, g$data, strict = FALSE) }
+  # g236：資料已有 n_ind，Stan data {} 只宣告一次
+  s236 <- tr("g236", jaba_to_stan)$code
+  expect_identical(lengths(regmatches(s236, gregexpr("int<lower=0> n_ind;", s236, fixed = TRUE))), 1L)
+  # g008：|> fix() 展開成 *_fix_val 與 *_free_idx，回傳的 data 沒有 NA
+  for (f in list(jaba_to_stan, jaba_to_pymc)) {
+    r <- tr("g008", f)
+    expect_true(all(c("lambda_fix_val", "lambda_free_idx") %in% names(r$data)))
+    expect_false(any(vapply(r$data, anyNA, logical(1))))
+  }
+  # g327：設限的 PyMC 觀測值夾在 [lower, upper] 裡
+  expect_match(tr("g327", jaba_to_pymc)$code, "pm.Censored(", fixed = TRUE)
+  # g038：enumerate 的類別在索引位置 0 起算、算術位置 1 起算（2 * cls[person] - 3）
+  p038 <- tr("g038", jaba_to_pymc)$code
+  expect_match(p038, "2.0 * (_c_cls + 1) - 3.0", fixed = TRUE)
+  # g331：Stan 用 abs()；g347（DINA）：prod(a^b) 能轉
+  expect_false(grepl("fabs(", tr("g331", jaba_to_stan)$code, fixed = TRUE))
+  expect_true(nzchar(tr("g347", jaba_to_stan)$code))
+})
+
+test_that("generated Stan passes stanc and generated Python parses (when available)", {
+  stanc <- Sys.getenv("JABA_STANC", "")
+  if (!nzchar(stanc)) {
+    cp <- Sys.glob(file.path(Sys.getenv("HOME"), ".cmdstan", "cmdstan-*", "bin", "stanc"))
+    stanc <- if (length(cp)) cp[length(cp)] else ""
+  }
+  py <- Sys.which("python3")
+  skip_if(!nzchar(stanc) && !nzchar(py), "neither stanc nor python3 found")
+  cs <- j2p_cases()
+  td <- tempfile("codegen")
+  dir.create(td)
+  for (nm in names(cs)) {
+    if (nzchar(stanc)) {
+      f <- file.path(td, paste0(nm, ".stan"))
+      writeLines(jaba_to_stan(cs[[nm]]$model, cs[[nm]]$data)$code, f)
+      out <- suppressWarnings(system2(stanc, c("--info", f), stdout = TRUE, stderr = TRUE))
+      expect_null(attr(out, "status"), info = paste(nm, paste(out, collapse = "\n")))
+    }
+    if (nzchar(py)) {
+      f <- file.path(td, paste0(nm, ".py"))
+      writeLines(jaba_to_pymc(cs[[nm]]$model, cs[[nm]]$data)$code, f)
+      out <- suppressWarnings(system2(py, c("-c", shQuote(sprintf("import ast; ast.parse(open('%s').read())", f))),
+        stdout = TRUE, stderr = TRUE))
+      expect_null(attr(out, "status"), info = paste(nm, paste(out, collapse = "\n")))
+    }
+  }
+})

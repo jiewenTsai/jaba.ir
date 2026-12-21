@@ -1,0 +1,53 @@
+\name{jaba_to_stan}
+\alias{jaba_to_stan}
+\alias{jaba_to_pymc}
+\alias{write_pymc_data}
+\title{Translate a jaba model into Stan or PyMC code}
+\usage{
+jaba_to_stan(model, data, noncentered = TRUE, strict = getOption("jaba.ir.strict", TRUE))
+
+jaba_to_pymc(model, data, noncentered = TRUE, data_file = "data.json",
+  strict = getOption("jaba.ir.strict", TRUE))
+
+write_pymc_data(data, path)
+}
+\arguments{
+\item{model}{A model from \code{\link{jaba_model}()}.}
+\item{data}{Named list of data and constants (dimensions, indices, observed values).}
+\item{noncentered}{Logical; write latent variables marked \code{|> quadrature()}, \code{laplace()} or \code{latent()}
+  with a \code{normal} or \code{multi_normal} distribution whose scale is a parameter in non-centered form
+  (default \code{TRUE}; NUTS needs it on hierarchical funnels).}
+\item{strict}{Logical; parse the model in strict mode, as \code{jaba_model()} does.}
+\item{data_file}{Path of the JSON data file the PyMC script opens.}
+\item{path}{File to write.}
+}
+\value{
+\code{jaba_to_stan()} and \code{jaba_to_pymc()} return \code{list(code, data)}: \code{code} is one string (a Stan
+program, or a Python script that builds a \code{pm.Model()} called \code{model}), and \code{data} is the data list it
+reads, with integer types, the values and free positions of \code{|> fix()}, and the state table of an enumerated
+Bernoulli vector added. Pass the Stan data to \code{cmdstanr}'s \code{$sample(data = )}; write the PyMC data with
+\code{write_pymc_data()}, which drops columns with missing values (the raw \code{fix()} masks) and returns \code{path}
+invisibly. \code{write_pymc_data()} needs the \pkg{jsonlite} package.
+}
+\description{
+The statements are translated as written (vectorized), not from the expanded graph. Latent variables become ordinary
+parameters, so Stan and PyMC sample them with the rest (full Bayes). Two vector indices \code{x[a, b]} pair up row by
+row, as in the model language. In PyMC, data used as an index is shifted to start at 0, and ordinal and categorical
+outcomes too. \code{|> enumerate()} of one categorical or Bernoulli variable (at most 64 joint states) is summed out;
+its observation level may be normal, Bernoulli or Poisson.
+
+These stop with a message instead of translating: \code{|> cut()} (Stan and PyMC have no cut posterior),
+\code{|> tie()}, \code{mixture()}, \code{markov()}, \code{random_walk()}, \code{wishart()}, \code{flat()}, and more
+than one enumerated variable.
+}
+\examples{
+m <- jaba_model({
+  a ~ lognormal(0, 0.5, dim = J)
+  b ~ normal(0, 2, dim = J)
+  theta ~ normal(0, 1, dim = N) |> quadrature()
+  y ~ bernoulli(logit = a[item] * theta[person] - b[item], observed = TRUE)
+})
+dat <- list(N = 20L, J = 3L, person = rep(1:20, 3), item = rep(1:3, each = 20), y = rbinom(60, 1, 0.5))
+cat(jaba_to_stan(m, dat)$code)
+cat(jaba_to_pymc(m, dat)$code)
+}

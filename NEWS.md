@@ -1,3 +1,15 @@
+# jaba.ir 0.4.0
+
+* New `jaba_to_stan()` and `jaba_to_pymc()` translate a `jaba_model()` into a Stan program (for cmdstanr) or a PyMC
+  script, with the data list each one reads; `write_pymc_data()` writes that list as the JSON file the script opens.
+  They translate the vectorized statements, not the expanded graph, so the code stays short. Latent variables marked
+  `|> quadrature()`, `laplace()` or `latent()` become ordinary parameters (full Bayes), non-centered by default when
+  their scale is a parameter. `|> enumerate()` of one categorical or Bernoulli variable is summed out (at most 64
+  joint states). Syntax with no full-Bayes counterpart or not yet translated stops with a message instead of
+  translating wrongly: `|> cut()`, `|> tie()`, `mixture()`, `markov()`, `random_walk()`, `wishart()`, `flat()`,
+  more than one enumerated variable. Merged from the jaba2ppl prototype; on the jaba-golden cases written in the
+  model language, 139 of 145 pass `stanc` and Python's parser and the other 6 use `cut()`.
+
 # jaba.ir 0.3.1
 
 * Fixed a bug left by the 2026-12-10 split from jaba: `dist_spec_of()`, `ir_row_logdens()` and `ir_fun_env()` looked up
