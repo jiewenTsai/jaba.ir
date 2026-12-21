@@ -91,6 +91,7 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
       ordered_probit = if (is.null(a$scale)) sprintf("ordered_probit(%s, %s)", a$eta, a$cutpoints)
                        else sprintf("ordered_probit((%s) / %s, %s / %s)", a$eta, a$scale, a$cutpoints, a$scale),
       half_flat = NULL,
+      flat = NULL,
       j2p_stop("Stan: distribution `", s$dist, "()` is not mapped yet"))
   }
 
@@ -109,6 +110,50 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
       next
     }
     if (s$role == "obs") {
+      if (!is.null(s$mixture)) {
+        K_mix <- length(s$mixture$comps)
+        obs1 <- s$lhs_vars[1L]
+        N_mix <- length(data[[obs1]])
+        N_mix_c <- sizer$get(N_mix, obs1)
+        w_r <- E(s$mixture$weight)
+        w_is_simplex <- is.name(s$mixture$weight) && isTRUE(ctx$sym[[as.character(s$mixture$weight)]]$is_simplex)
+        use_scalar_2 <- (K_mix == 2L) && !w_is_simplex &&
+          (length(w_r$shape$dims) == 0L || (length(w_r$shape$dims) == 1L && w_r$shape$dims[1] == N_mix && N_mix != 2L))
+        decls <- new.env(parent = emptyenv()); decls$lines <- character()
+        comp_strs <- vapply(seq_len(K_mix), \(ci) {
+          j2p_mix_comp(s$mixture$comps[[ci]], ctx, stan_decls = decls, N_nm = N_mix_c,
+                       idx_i = "mix_i", tag = paste0(nm, "_c", ci))
+        }, "")
+        add("model", "{")
+        for (dl in decls$lines) add("model", dl)
+        if (use_scalar_2) {
+          if (length(w_r$shape$dims) > 0L) {
+            add("model", sprintf("  vector[%s] mix_w_%s = %s;", N_mix_c, nm, w_r$code))
+            w_el <- sprintf("mix_w_%s[mix_i]", nm)
+          } else {
+            w_el <- w_r$code
+          }
+          add("model", sprintf("  for (mix_i in 1:%s) target += log_mix(%s, %s, %s);",
+                               N_mix_c, w_el, comp_strs[1], comp_strs[2]))
+        } else {
+          if (length(w_r$shape$dims) == 1L) {
+            add("model", sprintf("  vector[%d] mix_lw_%s = log(%s) - log(sum(%s));", K_mix, nm, w_r$code, w_r$code))
+            lw_fn <- function(ci) sprintf("mix_lw_%s[%d]", nm, ci)
+          } else {
+            add("model", sprintf("  matrix[%s, %d] mix_w_%s = %s;", N_mix_c, K_mix, nm, w_r$code))
+            lw_fn <- function(ci) sprintf("(log(mix_w_%s[mix_i, %d]) - log(sum(mix_w_%s[mix_i, :])))", nm, ci, nm)
+          }
+          add("model", sprintf("  for (mix_i in 1:%s) {", N_mix_c))
+          add("model", sprintf("    vector[%d] mix_lps_%s;", K_mix, nm))
+          for (ci in seq_len(K_mix)) {
+            add("model", sprintf("    mix_lps_%s[%d] = %s + %s;", nm, ci, lw_fn(ci), comp_strs[ci]))
+          }
+          add("model", sprintf("    target += log_sum_exp(mix_lps_%s);", nm))
+          add("model", "  }")
+        }
+        add("model", "}")
+        next
+      }
       if (identical(s$dist, "loglik")) {
         ll_r <- E(s$args$ll)
         if (length(ll_r$shape$dims) > 0L) {
@@ -392,24 +437,33 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
       ctx$sym[[nm]] <- c(sh, list(chol = paste0("L_", nm)))
       next
     }
-    if (s$dist == "inv_wishart") {
+    if (s$dist %in% c("inv_wishart", "wishart")) {
       Kc <- sizer$get(sh$dims[1], paste0(nm, "_k"))
       add("par", sprintf("cov_matrix[%s] %s;", Kc, nm))
-      add("model", sprintf("%s ~ inv_wishart(%s, %s);", nm, E(s$args$nu)$code, E(s$args$Sigma)$code))
+      add("model", sprintf("%s ~ %s(%s, %s);", nm, s$dist, E(s$args$nu)$code, E(s$args$Sigma)$code))
       ctx$sym[[nm]] <- sh
       next
     }
     if (s$dist == "dirichlet") {
       alpha_r <- E(s$args$alpha)
       Kc <- sizer$get(sh$dims[length(sh$dims)], paste0(nm, "_k"))
+      sh$is_simplex <- TRUE
       if (length(sh$dims) == 1L) {
         add("par", sprintf("simplex[%s] %s;", Kc, nm))
         add("model", sprintf("%s ~ dirichlet(%s);", nm, alpha_r$code))
-      } else {
+      } else if (length(sh$dims) == 2L) {
         Mc <- sizer$get(sh$dims[1], paste0(nm, "1"))
         add("par", sprintf("array[%s] simplex[%s] %s;", Mc, Kc, nm))
         add("model", sprintf("for (r in 1:%s) %s[r] ~ dirichlet(%s);", Mc, nm, alpha_r$code))
         sh$rows_array <- TRUE
+      } else if (length(sh$dims) == 3L) {
+        M1c <- sizer$get(sh$dims[1], paste0(nm, "1"))
+        M2c <- sizer$get(sh$dims[2], paste0(nm, "2"))
+        add("par", sprintf("array[%s, %s] simplex[%s] %s;", M1c, M2c, Kc, nm))
+        add("model", sprintf("for (r1 in 1:%s) for (r2 in 1:%s) %s[r1, r2] ~ dirichlet(%s);", M1c, M2c, nm, alpha_r$code))
+        sh$array3d <- TRUE
+      } else {
+        j2p_stop("dirichlet() on `", nm, "` supports up to 3 dims")
       }
       ctx$sym[[nm]] <- sh
       next
@@ -421,6 +475,16 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
       add("par", sprintf("vector[%s] %s;", Tc, nm))
       add("model", sprintf("%s[1] ~ normal(0.0, %s / sqrt(1.0 - square(%s)));", nm, sg_c, rho_c))
       add("model", sprintf("%s[2:%s] ~ normal(%s * %s[1:(%s - 1)], %s);", nm, Tc, rho_c, nm, Tc, sg_c))
+      ctx$sym[[nm]] <- sh
+      next
+    }
+    if (s$dist == "random_walk") {
+      Tc <- j2p_dim_code(s, data, sizer, nm)[1]
+      sg_c <- E(s$args$sigma)$code
+      isg_c <- E(s$args$init_sigma)$code
+      add("par", sprintf("vector[%s] %s;", Tc, nm))
+      add("model", sprintf("%s[1] ~ normal(0.0, %s);", nm, isg_c))
+      add("model", sprintf("%s[2:%s] ~ normal(%s[1:(%s - 1)], %s);", nm, Tc, nm, Tc, sg_c))
       ctx$sym[[nm]] <- sh
       next
     }
@@ -465,53 +529,47 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
       } else j2p_stop("ordered() on `", nm, "` needs 1 or 2 dims")
       ctx$sym[[nm]] <- sh; next
     }
-    if (!is.null(s$fix)) {
-      mask <- eval(s$fix, envir = data, enclos = baseenv())
-      ctx$skip_data <- union(ctx$skip_data, all.vars(s$fix))
-      if (!is.numeric(mask)) j2p_stop("fix() mask for `", nm, "` must be numeric")
+    if (!is.null(s$fix) || !is.null(s$tie)) {
+      ft <- j2p_fix_tie_spec(s, sh, data)
+      ctx$skip_data <- union(ctx$skip_data, ft$skip_vars)
+      fv_nm <- paste0(nm, "_fix_val")
+      nf_nm <- paste0("n_free_", nm)
+      nfill_nm <- if (ft$has_tie) paste0("n_fill_", nm) else nf_nm
+      src_nm <- paste0(nm, "_src_idx")
+      ctx$extra_data[[fv_nm]] <- ft$fix_val
+      ctx$extra_data[[nf_nm]] <- ft$n_free
+      if (ft$has_tie) {
+        ctx$extra_data[[nfill_nm]] <- ft$n_fill
+        ctx$extra_data[[src_nm]] <- ft$src_idx
+      }
+      rhs_free <- if (ft$has_tie) sprintf("%s_free[%s[k]]", nm, src_nm) else sprintf("%s_free[k]", nm)
       if (length(sh$dims) == 1L) {
-        if (length(mask) != sh$dims[1]) j2p_stop("fix() mask length mismatch for `", nm, "`")
-        free_idx <- which(is.na(mask))
-        fv <- ifelse(is.na(mask), 0.0, as.numeric(mask))
-        n_free <- as.integer(length(free_idx))
-        fv_nm <- paste0(nm, "_fix_val")
         fi_nm <- paste0(nm, "_free_idx")
-        nf_nm <- paste0("n_free_", nm)
-        ctx$extra_data[[fv_nm]] <- fv
-        ctx$extra_data[[fi_nm]] <- as.integer(free_idx)
-        ctx$extra_data[[nf_nm]] <- n_free
+        ctx$extra_data[[fi_nm]] <- ft$slot_idx
         ctx$extra_decls <- c(ctx$extra_decls,
           sprintf("int<lower=0> %s;", nf_nm),
+          if (ft$has_tie) sprintf("int<lower=0> %s;", nfill_nm),
           sprintf("vector[%s] %s;", dimc[1], fv_nm),
-          sprintf("array[%s] int %s;", nf_nm, fi_nm))
+          sprintf("array[%s] int %s;", nfill_nm, fi_nm),
+          if (ft$has_tie) sprintf("array[%s] int %s;", nfill_nm, src_nm))
         add("par", sprintf("vector%s[%s] %s_free;", bnd(b), nf_nm, nm))
         add("tpar", sprintf("vector[%s] %s = %s;", dimc[1], nm, fv_nm))
-        add("tpar", sprintf("for (k in 1:%s) %s[%s[k]] = %s_free[k];", nf_nm, nm, fi_nm, nm))
-      } else if (length(sh$dims) == 2L) {
-        if (!is.matrix(mask) || !identical(as.integer(dim(mask)), sh$dims)) {
-          j2p_stop("fix() mask dims mismatch for `", nm, "`")
-        }
-        rc <- which(is.na(mask), arr.ind = TRUE)
-        fv <- matrix(ifelse(is.na(mask), 0.0, as.numeric(mask)), nrow = sh$dims[1], ncol = sh$dims[2])
-        n_free <- as.integer(nrow(rc))
-        fv_nm <- paste0(nm, "_fix_val")
+        add("tpar", sprintf("for (k in 1:%s) %s[%s[k]] = %s;", nfill_nm, nm, fi_nm, rhs_free))
+      } else {
         fr_nm <- paste0(nm, "_free_r")
         fc_nm <- paste0(nm, "_free_c")
-        nf_nm <- paste0("n_free_", nm)
-        ctx$extra_data[[fv_nm]] <- fv
-        ctx$extra_data[[fr_nm]] <- as.integer(rc[, 1])
-        ctx$extra_data[[fc_nm]] <- as.integer(rc[, 2])
-        ctx$extra_data[[nf_nm]] <- n_free
+        ctx$extra_data[[fr_nm]] <- ft$slot_r
+        ctx$extra_data[[fc_nm]] <- ft$slot_c
         ctx$extra_decls <- c(ctx$extra_decls,
           sprintf("int<lower=0> %s;", nf_nm),
+          if (ft$has_tie) sprintf("int<lower=0> %s;", nfill_nm),
           sprintf("matrix[%s, %s] %s;", dimc[1], dimc[2], fv_nm),
-          sprintf("array[%s] int %s;", nf_nm, fr_nm),
-          sprintf("array[%s] int %s;", nf_nm, fc_nm))
+          sprintf("array[%s] int %s;", nfill_nm, fr_nm),
+          sprintf("array[%s] int %s;", nfill_nm, fc_nm),
+          if (ft$has_tie) sprintf("array[%s] int %s;", nfill_nm, src_nm))
         add("par", sprintf("vector%s[%s] %s_free;", bnd(b), nf_nm, nm))
         add("tpar", sprintf("matrix[%s, %s] %s = %s;", dimc[1], dimc[2], nm, fv_nm))
-        add("tpar", sprintf("for (k in 1:%s) %s[%s[k], %s[k]] = %s_free[k];", nf_nm, nm, fr_nm, fc_nm, nm))
-      } else {
-        j2p_stop("fix() on `", nm, "` only supports 1D or 2D parameters")
+        add("tpar", sprintf("for (k in 1:%s) %s[%s[k], %s[k]] = %s;", nfill_nm, nm, fr_nm, fc_nm, rhs_free))
       }
       d <- stan_dist(s)
       if (!is.null(d)) add("model", sprintf("%s_free ~ %s;", nm, d))
@@ -535,8 +593,253 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
     ctx$sym[[nm]] <- sh
   }
 
-  # ---- 離散潛在變數 |> enumerate() 的精確單位層級 log_sum_exp 邊際化 ----
-  if (!is.null(ei)) {
+  # ---- 離散潛在變數 |> enumerate() 的精確邊際化（單一、多重笛卡兒積、以及 markov 前向演算法） ----
+  if (!is.null(ei) && identical(ei$mode, "markov")) {
+    es <- ei$enum_s
+    z_nm <- ei$z_nm
+    dims_e <- j2p_eval_dim(es$dim, data)
+    is_panel <- length(dims_e) == 2L
+    N_u <- if (is_panel) as.integer(dims_e[1]) else 1L
+    T_len <- as.integer(dims_e[length(dims_e)])
+    init_nm <- as.character(es$args$init)
+    trans_nm <- as.character(es$args$trans)
+    init_d <- ctx$sym[[init_nm]]$dims
+    trans_d <- ctx$sym[[trans_nm]]$dims
+    K <- as.integer(init_d[length(init_d)])
+    init_varies <- length(init_d) == 2L
+    trans_static <- length(trans_d) == 2L
+    c_sym <- paste0("hmm_c_", z_nm)
+    add("model", "{")
+    add("model", sprintf("  array[%d, %d] row_vector[%d] hmm_emit_%s;", N_u, T_len, K, z_nm))
+    add("model", sprintf("  for (hmm_u in 1:%d) for (hmm_t in 1:%d) hmm_emit_%s[hmm_u, hmm_t] = rep_row_vector(0.0, %d);",
+                         N_u, T_len, z_nm, K))
+    add("model", sprintf("  for (%s in 1:%d) {", c_sym, K))
+    ut_env <- new.env(parent = emptyenv()); ut_env$u_expr <- NULL; ut_env$t_expr <- NULL
+    ctx$enum_c_names <- c_sym
+    for (di in ei$det_idx) {
+      ds <- stmts[[di]]
+      val_sub <- j2p_markov_subst(ds$value, z_nm, c_sym, ut_env, is_panel)
+      dr <- E(val_sub)
+      d_dimc <- vapply(seq_along(dr$shape$dims), \(dk) sizer$get(dr$shape$dims[dk], paste0(ds$name, dk)), "")
+      add("model", sprintf("    %s %s = %s;", decl(dr$shape, d_dimc), ds$name, dr$code))
+      ctx$sym[[ds$name]] <- list(type = "real", dims = dr$shape$dims)
+    }
+    for (oi in ei$obs_idx) {
+      os <- stmts[[oi]]
+      onm <- os$name
+      osh <- ctx$sym[[onm]]
+      N_obs_c <- sizer$get(osh$dims[1], onm)
+      args_sub <- lapply(os$args, \(a) if (is.null(a)) NULL else j2p_markov_subst(a, z_nm, c_sym, ut_env, is_panel))
+      u_el <- if (!is_panel) "1" else sprintf("%s[hmm_io]", j2p_expr(ut_env$u_expr, ctx, index_ctx = TRUE)$code)
+      t_el <- if (is.null(ut_env$t_expr)) "hmm_io" else sprintf("%s[hmm_io]", j2p_expr(ut_env$t_expr, ctx, index_ctx = TRUE)$code)
+      discrete_o <- os$dist %in% c("bernoulli", "binomial", "poisson", "negative_binomial", "ordered_logistic", "ordered_probit", "categorical")
+      if (discrete_o) ctx$stan_int <- union(ctx$stan_int, onm) else ctx$stan_real <- union(ctx$stan_real, onm)
+      bind_h <- function(nm_a, expr_a) {
+        ar <- E(expr_a)
+        if (length(ar$shape$dims) > 0L) {
+          vn <- paste0("hmm_", nm_a, "_", onm)
+          add("model", sprintf("    vector[%s] %s = %s;", N_obs_c, vn, ar$code))
+          sprintf("%s[hmm_io]", vn)
+        } else {
+          ar$code
+        }
+      }
+      tgt_acc <- sprintf("hmm_emit_%s[%s, %s][%s]", z_nm, u_el, t_el, c_sym)
+      if (os$dist == "normal") {
+        mu_e <- bind_h("mu", args_sub$mu); sg_e <- bind_h("sg", args_sub$sigma)
+        add("model", sprintf("    for (hmm_io in 1:%s) %s += normal_lpdf(%s[hmm_io] | %s, %s);", N_obs_c, tgt_acc, onm, mu_e, sg_e))
+      } else if (os$dist == "bernoulli") {
+        if (!is.null(args_sub$logit)) {
+          lp_e <- bind_h("lg", args_sub$logit)
+          add("model", sprintf("    for (hmm_io in 1:%s) %s += bernoulli_logit_lpmf(%s[hmm_io] | %s);", N_obs_c, tgt_acc, onm, lp_e))
+        } else if (!is.null(args_sub$probit)) {
+          pb_e <- bind_h("pb", args_sub$probit)
+          add("model", sprintf("    for (hmm_io in 1:%s) %s += bernoulli_lpmf(%s[hmm_io] | Phi(%s));", N_obs_c, tgt_acc, onm, pb_e))
+        } else {
+          pr_e <- bind_h("pr", args_sub$p)
+          add("model", sprintf("    for (hmm_io in 1:%s) %s += bernoulli_lpmf(%s[hmm_io] | %s);", N_obs_c, tgt_acc, onm, pr_e))
+        }
+      } else if (os$dist == "poisson") {
+        if (!is.null(args_sub$log)) {
+          lp_e <- bind_h("lp", args_sub$log)
+          add("model", sprintf("    for (hmm_io in 1:%s) %s += poisson_log_lpmf(%s[hmm_io] | %s);", N_obs_c, tgt_acc, onm, lp_e))
+        } else {
+          mu_e <- bind_h("mu", args_sub$mu)
+          add("model", sprintf("    for (hmm_io in 1:%s) %s += poisson_lpmf(%s[hmm_io] | %s);", N_obs_c, tgt_acc, onm, mu_e))
+        }
+      } else {
+        j2p_stop("Stan markov(): observation distribution `", os$dist, "()` is not supported yet")
+      }
+    }
+    ctx$enum_c_names <- NULL
+    add("model", "  }")
+    if (init_varies) {
+      add("model", sprintf("  matrix[%d, %d] hmm_linit_%s;", N_u, K, z_nm))
+      add("model", sprintf("  for (hmm_u in 1:%d) {", N_u))
+      add("model", sprintf("    for (hmm_k in 1:%d) hmm_linit_%s[hmm_u, hmm_k] = log(%s[hmm_u, hmm_k]);", K, z_nm, init_nm))
+      add("model", sprintf("    hmm_linit_%s[hmm_u, :] -= log_sum_exp(hmm_linit_%s[hmm_u, :]);", z_nm, z_nm))
+      add("model", "  }")
+      linit_u <- sprintf("hmm_linit_%s[hmm_u, :]", z_nm)
+    } else {
+      add("model", sprintf("  row_vector[%d] hmm_linit_%s = to_row_vector(log(%s) - log(sum(%s)));", K, z_nm, init_nm, init_nm))
+      linit_u <- sprintf("hmm_linit_%s", z_nm)
+    }
+    if (trans_static) {
+      add("model", sprintf("  matrix[%d, %d] hmm_lP_%s;", K, K, z_nm))
+      add("model", sprintf("  for (hmm_j in 1:%d) {", K))
+      add("model", sprintf("    for (hmm_k in 1:%d) hmm_lP_%s[hmm_j, hmm_k] = log(%s[hmm_j, hmm_k]);", K, z_nm, trans_nm))
+      add("model", sprintf("    hmm_lP_%s[hmm_j, :] -= log_sum_exp(hmm_lP_%s[hmm_j, :]);", z_nm, z_nm))
+      add("model", "  }")
+      lP_col <- sprintf("hmm_lP_%s[:, hmm_k]", z_nm)
+    } else {
+      add("model", sprintf("  array[%d] matrix[%d, %d] hmm_lP_%s;", T_len - 1L, K, K, z_nm))
+      add("model", sprintf("  for (hmm_s in 1:%d) for (hmm_j in 1:%d) {", T_len - 1L, K))
+      add("model", sprintf("    for (hmm_k in 1:%d) hmm_lP_%s[hmm_s][hmm_j, hmm_k] = log(%s[hmm_s, hmm_j, hmm_k]);", K, z_nm, trans_nm))
+      add("model", sprintf("    hmm_lP_%s[hmm_s][hmm_j, :] -= log_sum_exp(hmm_lP_%s[hmm_s][hmm_j, :]);", z_nm, z_nm))
+      add("model", "  }")
+      lP_col <- sprintf("hmm_lP_%s[hmm_t - 1][:, hmm_k]", z_nm)
+    }
+    add("model", sprintf("  for (hmm_u in 1:%d) {", N_u))
+    add("model", sprintf("    row_vector[%d] hmm_a = %s + hmm_emit_%s[hmm_u, 1];", K, linit_u, z_nm))
+    add("model", sprintf("    for (hmm_t in 2:%d) {", T_len))
+    add("model", sprintf("      row_vector[%d] hmm_an;", K))
+    add("model", sprintf("      for (hmm_k in 1:%d) hmm_an[hmm_k] = hmm_emit_%s[hmm_u, hmm_t][hmm_k] + log_sum_exp(hmm_a' + %s);",
+                         K, z_nm, lP_col))
+    add("model", "      hmm_a = hmm_an;")
+    add("model", "    }")
+    add("model", "    target += log_sum_exp(hmm_a);")
+    add("model", "  }")
+    add("model", "}")
+  } else if (!is.null(ei) && length(ei$enum_ss) >= 2L) {
+    # 多個獨立 |> enumerate() 變數：展開為笛卡兒積（上限 C_tot <= 64）
+    ess <- ei$enum_ss
+    M_e <- length(ess)
+    z_nms <- ei$z_nms
+    N_u <- as.integer(j2p_eval_dim(ess[[1L]]$dim, data)[1L])
+    Nu_c <- if (is.name(ess[[1L]]$dim)) as.character(ess[[1L]]$dim) else sizer$get(N_u, "enum_n")
+    Cs <- integer(M_e)
+    cinfos <- vector("list", M_e)
+    for (m in seq_len(M_e)) {
+      es <- ess[[m]]
+      dm <- j2p_eval_dim(es$dim, data)
+      if (as.integer(dm[1L]) != N_u) j2p_stop("multiple enumerate() variables must share the same unit count N")
+      if (identical(es$dist, "bernoulli")) {
+        if (length(dm) != 2L) j2p_stop("enumerate(bernoulli()) expects 2D dim = c(N, K)")
+        K_m <- as.integer(dm[2L])
+        if (K_m > 6L) j2p_stop("enumerate(bernoulli()) K = ", K_m, " too large")
+        Cs[m] <- as.integer(2L^K_m)
+        sts <- as.matrix(expand.grid(rep(list(0:1), K_m))); dimnames(sts) <- NULL; storage.mode(sts) <- "integer"
+        st_nm <- paste0("enum_states_", es$name)
+        ctx$extra_data[[st_nm]] <- sts
+        ctx$extra_decls <- c(ctx$extra_decls, sprintf("array[%d, %d] int %s;", Cs[m], K_m, st_nm))
+        cinfos[[m]] <- list(dist = "bernoulli", K = K_m, st_nm = st_nm)
+      } else {
+        ci <- j2p_enum_cat_info(es, ctx$sym, data)
+        Cs[m] <- as.integer(ci$C)
+        cinfos[[m]] <- c(list(dist = "categorical"), ci)
+      }
+    }
+    C_tot <- as.integer(prod(Cs))
+    if (C_tot > 64L) j2p_stop("Cartesian product of enumerate() states (", C_tot, ") exceeds limit 64")
+    combo <- as.matrix(expand.grid(lapply(Cs, seq_len))); dimnames(combo) <- NULL; storage.mode(combo) <- "integer"
+    ctx$extra_data[["enum_combo"]] <- combo
+    ctx$extra_decls <- c(ctx$extra_decls, sprintf("array[%d, %d] int enum_combo;", C_tot, M_e))
+    add("model", "{")
+    add("model", sprintf("  matrix[%s, %d] enum_lp_all;", Nu_c, C_tot))
+    for (m in seq_len(M_e)) {
+      es <- ess[[m]]; zm <- es$name; inf <- cinfos[[m]]
+      if (inf$dist == "bernoulli") {
+        pk_c <- E(es$args$p)$code
+        add("model", sprintf("  vector[%d] enum_lpri_%s;", Cs[m], zm))
+        add("model", sprintf("  for (enum_s in 1:%d) { real lp0 = 0.0; for (enum_k in 1:%d) lp0 += bernoulli_lpmf(%s[enum_s, enum_k] | %s[enum_k]); enum_lpri_%s[enum_s] = lp0; }",
+                             Cs[m], inf$K, inf$st_nm, pk_c, zm))
+      } else if (inf$kind == "p") {
+        pr_c <- E(inf$expr)$code
+        add("model", sprintf("  vector[%d] enum_lpri_%s = log(%s) - log(sum(%s));", Cs[m], zm, pr_c, pr_c))
+      } else if (!inf$unit_varying) {
+        add("model", sprintf("  vector[%d] enum_lpri_%s = log_softmax(%s * (%s));", Cs[m], zm, E(inf$k_expr)$code, E(inf$lin_expr)$code))
+      } else {
+        add("model", sprintf("  matrix[%s, %d] enum_lg_%s = (%s) * to_row_vector(%s);", Nu_c, Cs[m], zm, E(inf$lin_expr)$code, E(inf$k_expr)$code))
+        add("model", sprintf("  matrix[%s, %d] enum_lpri_%s;", Nu_c, Cs[m], zm))
+        add("model", sprintf("  for (enum_iu in 1:%s) enum_lpri_%s[enum_iu, :] = log_softmax(enum_lg_%s[enum_iu, :]')';", Nu_c, zm, zm))
+      }
+    }
+    add("model", sprintf("  for (enum_g in 1:%d) {", C_tot))
+    c_syms <- paste0("enum_c_", z_nms)
+    st_syms <- paste0("enum_st_", z_nms)
+    for (m in seq_len(M_e)) {
+      add("model", sprintf("    int %s = enum_combo[enum_g, %d];", c_syms[m], m))
+      if (cinfos[[m]]$dist == "bernoulli") {
+        add("model", sprintf("    row_vector[%d] %s = to_row_vector(%s[%s, :]);", cinfos[[m]]$K, st_syms[m], cinfos[[m]]$st_nm, c_syms[m]))
+        ctx$sym[[st_syms[m]]] <- list(type = "real", dims = cinfos[[m]]$K)
+      }
+    }
+    prior_terms <- vapply(seq_len(M_e), \(m) {
+      zm <- z_nms[m]; inf <- cinfos[[m]]
+      if (inf$dist == "categorical" && isTRUE(inf$unit_varying)) sprintf("enum_lpri_%s[:, %s]", zm, c_syms[m])
+      else sprintf("rep_vector(enum_lpri_%s[%s], %s)", zm, c_syms[m], Nu_c)
+    }, "")
+    add("model", sprintf("    enum_lp_all[:, enum_g] = %s;", paste(prior_terms, collapse = " + ")))
+    unit_env <- new.env(parent = emptyenv()); unit_env$unit_expr <- NULL
+    ctx$enum_c_names <- c_syms
+    subst_all <- function(ex) {
+      for (m in seq_len(M_e)) ex <- j2p_enum_subst(ex, z_nms[m], c_syms[m], as.name(st_syms[m]), unit_env)
+      ex
+    }
+    for (di in ei$det_idx) {
+      ds <- stmts[[di]]
+      dr <- E(subst_all(ds$value))
+      d_dimc <- vapply(seq_along(dr$shape$dims), \(dk) sizer$get(dr$shape$dims[dk], paste0(ds$name, dk)), "")
+      add("model", sprintf("    %s %s = %s;", decl(dr$shape, d_dimc), ds$name, dr$code))
+      ctx$sym[[ds$name]] <- list(type = "real", dims = dr$shape$dims)
+    }
+    for (oi in ei$obs_idx) {
+      os <- stmts[[oi]]; onm <- os$name; osh <- ctx$sym[[onm]]
+      N_obs_c <- sizer$get(osh$dims[1], onm)
+      args_sub <- lapply(os$args, \(a) if (is.null(a)) NULL else subst_all(a))
+      u_code <- if (is.null(unit_env$unit_expr)) NULL else j2p_expr(unit_env$unit_expr, ctx, index_ctx = TRUE)$code
+      u_idx <- if (is.null(u_code)) "enum_io" else sprintf("%s[enum_io]", u_code)
+      discrete_o <- os$dist %in% c("bernoulli", "binomial", "poisson", "negative_binomial", "ordered_logistic", "ordered_probit", "categorical")
+      if (discrete_o) ctx$stan_int <- union(ctx$stan_int, onm) else ctx$stan_real <- union(ctx$stan_real, onm)
+      bind_m <- function(nm_a, expr_a) {
+        ar <- E(expr_a)
+        if (length(ar$shape$dims) > 0L) {
+          vn <- paste0("enum_", nm_a, "_", onm)
+          add("model", sprintf("    vector[%s] %s = %s;", N_obs_c, vn, ar$code))
+          sprintf("%s[enum_io]", vn)
+        } else ar$code
+      }
+      if (os$dist == "normal") {
+        mu_e <- bind_m("mu", args_sub$mu); sg_e <- bind_m("sg", args_sub$sigma)
+        add("model", sprintf("    for (enum_io in 1:%s) enum_lp_all[%s, enum_g] += normal_lpdf(%s[enum_io] | %s, %s);", N_obs_c, u_idx, onm, mu_e, sg_e))
+      } else if (os$dist == "bernoulli") {
+        if (!is.null(args_sub$logit)) {
+          lp_e <- bind_m("lg", args_sub$logit)
+          add("model", sprintf("    for (enum_io in 1:%s) enum_lp_all[%s, enum_g] += bernoulli_logit_lpmf(%s[enum_io] | %s);", N_obs_c, u_idx, onm, lp_e))
+        } else if (!is.null(args_sub$probit)) {
+          pb_e <- bind_m("pb", args_sub$probit)
+          add("model", sprintf("    for (enum_io in 1:%s) enum_lp_all[%s, enum_g] += bernoulli_lpmf(%s[enum_io] | Phi(%s));", N_obs_c, u_idx, onm, pb_e))
+        } else {
+          pr_e <- bind_m("pr", args_sub$p)
+          add("model", sprintf("    for (enum_io in 1:%s) enum_lp_all[%s, enum_g] += bernoulli_lpmf(%s[enum_io] | %s);", N_obs_c, u_idx, onm, pr_e))
+        }
+      } else if (os$dist == "poisson") {
+        if (!is.null(args_sub$log)) {
+          lp_e <- bind_m("lp", args_sub$log)
+          add("model", sprintf("    for (enum_io in 1:%s) enum_lp_all[%s, enum_g] += poisson_log_lpmf(%s[enum_io] | %s);", N_obs_c, u_idx, onm, lp_e))
+        } else {
+          mu_e <- bind_m("mu", args_sub$mu)
+          add("model", sprintf("    for (enum_io in 1:%s) enum_lp_all[%s, enum_g] += poisson_lpmf(%s[enum_io] | %s);", N_obs_c, u_idx, onm, mu_e))
+        }
+      } else {
+        j2p_stop("Stan enumerate(): observation distribution `", os$dist, "()` is not supported yet")
+      }
+    }
+    ctx$enum_c_names <- NULL
+    add("model", "  }")
+    add("model", sprintf("  for (enum_iu in 1:%s) target += log_sum_exp(enum_lp_all[enum_iu, :]);", Nu_c))
+    add("model", "}")
+  } else if (!is.null(ei)) {
     es <- ei$enum_s
     z_nm <- ei$z_nm
     dims_e <- j2p_eval_dim(es$dim, data)
@@ -674,7 +977,9 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
   used <- unique(unlist(lapply(stmts, \(s) c(all.vars(s$value %||% quote(x)),
                                              unlist(lapply(s$args, all.vars)),
                                              unlist(lapply(s$censor, all.vars)),
-                                             if (s$role == "obs") s$name,
+                                             if (!is.null(s$mixture)) c(s$lhs_vars, all.vars(s$mixture$weight),
+                                                                        unlist(lapply(s$mixture$comps, all.vars))),
+                                             if (s$role == "obs" && is.null(s$mixture)) s$name,
                                              all.vars(s$dim %||% quote(x))))))
   used <- setdiff(intersect(used, names(data)), ctx$skip_data)
   dlines <- character(); sdata <- list()
@@ -807,6 +1112,7 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
       exponential = c("Exponential", kw(lam = a$lam)),
       pc_sd = c("Exponential", kw(lam = j2p_num(j2p_pos_lam(s, data)))),
       half_flat = c("HalfFlat", ""),
+      flat = c("Flat", ""),
       gamma = c("Gamma", kw(alpha = a$alpha, beta = a$beta)),
       beta = c("Beta", kw(alpha = a$alpha, beta = a$beta)),
       uniform = c("Uniform", kw(lower = a$lower, upper = a$upper)),
@@ -838,6 +1144,34 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
       add(sprintf("%s = %s", vnm, r$code)); next
     }
     if (s$role == "obs") {
+      if (!is.null(s$mixture)) {
+        K_mix <- length(s$mixture$comps)
+        obs1 <- s$lhs_vars[1L]
+        N_mix <- length(data[[obs1]])
+        w_r <- E(s$mixture$weight)
+        w_is_simplex <- is.name(s$mixture$weight) && isTRUE(ctx$sym[[as.character(s$mixture$weight)]]$is_simplex)
+        use_scalar_2 <- (K_mix == 2L) && !w_is_simplex &&
+          (length(w_r$shape$dims) == 0L || (length(w_r$shape$dims) == 1L && w_r$shape$dims[1] == N_mix && N_mix != 2L))
+        comp_vars <- character(K_mix)
+        for (ci in seq_len(K_mix)) {
+          cv <- sprintf("_mix_%s_c%d", nm, ci)
+          add(sprintf("%s = %s", cv, j2p_mix_comp(s$mixture$comps[[ci]], ctx)))
+          comp_vars[ci] <- cv
+        }
+        if (use_scalar_2) {
+          add(sprintf("pm.Potential(\"%s_ll\", pt.sum(pm.math.logsumexp(pt.stack([pt.log(%s) + %s, pt.log(1.0 - (%s)) + %s], axis=1), axis=1)))",
+                      nm, w_r$code, comp_vars[1], w_r$code, comp_vars[2]))
+        } else {
+          if (length(w_r$shape$dims) == 1L) {
+            add(sprintf("_mix_lw_%s = (pt.log(%s) - pt.log(pt.sum(%s)))[None, :]", nm, w_r$code, w_r$code))
+          } else {
+            add(sprintf("_mix_lw_%s = pt.log(%s) - pt.log(pt.sum(%s, axis=1, keepdims=True))", nm, w_r$code, w_r$code))
+          }
+          add(sprintf("pm.Potential(\"%s_ll\", pt.sum(pm.math.logsumexp(_mix_lw_%s + pt.stack([%s], axis=1), axis=1)))",
+                      nm, nm, paste(comp_vars, collapse = ", ")))
+        }
+        next
+      }
       if (identical(s$dist, "loglik")) {
         ll_c <- E(s$args$ll)$code
         add(sprintf("pm.Potential(\"%s_ll\", pt.sum(%s))", nm, ll_c))
@@ -904,10 +1238,12 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
     sh <- j2p_param_shape(s, data, ctx$sym)
     if (s$dist == "dirichlet") {
       a_c <- E(s$args$alpha)$code
+      sh$is_simplex <- TRUE
       if (length(sh$dims) == 1L) {
         add(sprintf("%s = pm.Dirichlet(\"%s\", a=%s)", vnm, nm, a_c))
       } else {
-        add(sprintf("%s = pm.Dirichlet(\"%s\", a=%s, shape=%s)", vnm, nm, a_c, shp(s, sh)))
+        sp_d <- sprintf("(%s)", paste(sh$dims, collapse = ", "))
+        add(sprintf("%s = pm.Dirichlet(\"%s\", a=%s, shape=%s)", vnm, nm, a_c, sp_d))
       }
       ctx$sym[[nm]] <- sh
       next
@@ -918,6 +1254,23 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
       sp <- shp(s, sh)
       add(sprintf("%s = pm.AR(\"%s\", rho=pt.stack([%s]), sigma=%s, init_dist=pm.Normal.dist(0.0, %s / pm.math.sqrt(1.0 - (%s) ** 2)), steps=%s - 1)",
                   vnm, nm, rho_c, sg_c, sg_c, rho_c, sp))
+      ctx$sym[[nm]] <- sh
+      next
+    }
+    if (s$dist == "random_walk") {
+      sg_c <- E(s$args$sigma)$code
+      isg_c <- E(s$args$init_sigma)$code
+      sp <- shp(s, sh)
+      add(sprintf("%s = pm.GaussianRandomWalk(\"%s\", mu=0.0, sigma=%s, init_dist=pm.Normal.dist(0.0, %s), steps=%s - 1)",
+                  vnm, nm, sg_c, isg_c, sp))
+      ctx$sym[[nm]] <- sh
+      next
+    }
+    if (s$dist == "wishart") {
+      K <- as.integer(sh$dims[1])
+      nu_c <- E(s$args$nu)$code
+      psi_c <- E(s$args$Sigma)$code
+      add(sprintf("%s = pm.Wishart(\"%s\", nu=%s, V=%s, shape=(%d, %d))", vnm, nm, nu_c, psi_c, K, K))
       ctx$sym[[nm]] <- sh
       next
     }
@@ -969,47 +1322,37 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
       ctx$sym[[nm]] <- sh; next
     }
     sp <- shp(s, sh)
-    if (!is.null(s$fix)) {
-      mask <- eval(s$fix, envir = data, enclos = baseenv())
-      if (!is.numeric(mask)) j2p_stop("fix() mask for `", nm, "` must be numeric")
+    if (!is.null(s$fix) || !is.null(s$tie)) {
+      ft <- j2p_fix_tie_spec(s, sh, data)
       inner_dist <- pymc_dist(s, shape = NULL)
+      fv_nm <- paste0(nm, "_fix_val")
+      src_nm <- paste0(nm, "_src_idx")
+      ctx$extra_data[[fv_nm]] <- ft$fix_val
+      ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"float64\")", fv_nm, fv_nm))
+      if (ft$has_tie) {
+        ctx$extra_data[[src_nm]] <- as.integer(ft$src_idx - 1L)
+        ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"int64\")", src_nm, src_nm))
+      }
+      free_call <- sub(sprintf("^pm\\.(\\w+)\\(\"%s\"", nm), sprintf("pm.\\1(\"%s_free\"", nm), inner_dist)
+      free_call <- sub("\\)$", sprintf(", shape=%d)", ft$n_free), free_call)
+      add(sprintf("%s_free = %s", nm, free_call))
+      rhs_free <- if (ft$has_tie) sprintf("%s_free[%s]", nm, src_nm) else sprintf("%s_free", nm)
       if (length(sh$dims) == 1L) {
-        free_idx <- which(is.na(mask))
-        fv <- ifelse(is.na(mask), 0.0, as.numeric(mask))
-        n_free <- as.integer(length(free_idx))
-        fv_nm <- paste0(nm, "_fix_val")
         fi_nm <- paste0(nm, "_free_idx")
-        ctx$extra_data[[fv_nm]] <- fv
-        ctx$extra_data[[fi_nm]] <- as.integer(free_idx - 1L)
-        ctx$extra_pre <- c(ctx$extra_pre,
-          sprintf("%s = data[\"%s\"].astype(\"float64\")", fv_nm, fv_nm),
-          sprintf("%s = data[\"%s\"].astype(\"int64\")", fi_nm, fi_nm))
-        free_call <- sub(sprintf("^pm\\.(\\w+)\\(\"%s\"", nm), sprintf("pm.\\1(\"%s_free\"", nm), inner_dist)
-        free_call <- sub("\\)$", sprintf(", shape=%d)", n_free), free_call)
-        add(sprintf("%s_free = %s", nm, free_call))
-        add(sprintf("%s = pm.Deterministic(\"%s\", pt.set_subtensor(pt.as_tensor_variable(%s)[%s], %s_free))",
-                    vnm, nm, fv_nm, fi_nm, nm))
-      } else if (length(sh$dims) == 2L) {
-        rc <- which(is.na(mask), arr.ind = TRUE)
-        fv <- matrix(ifelse(is.na(mask), 0.0, as.numeric(mask)), nrow = sh$dims[1], ncol = sh$dims[2])
-        n_free <- as.integer(nrow(rc))
-        fv_nm <- paste0(nm, "_fix_val")
+        ctx$extra_data[[fi_nm]] <- as.integer(ft$slot_idx - 1L)
+        ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"int64\")", fi_nm, fi_nm))
+        add(sprintf("%s = pm.Deterministic(\"%s\", pt.set_subtensor(pt.as_tensor_variable(%s)[%s], %s))",
+                    vnm, nm, fv_nm, fi_nm, rhs_free))
+      } else {
         fr_nm <- paste0(nm, "_free_r")
         fc_nm <- paste0(nm, "_free_c")
-        ctx$extra_data[[fv_nm]] <- fv
-        ctx$extra_data[[fr_nm]] <- as.integer(rc[, 1] - 1L)
-        ctx$extra_data[[fc_nm]] <- as.integer(rc[, 2] - 1L)
+        ctx$extra_data[[fr_nm]] <- as.integer(ft$slot_r - 1L)
+        ctx$extra_data[[fc_nm]] <- as.integer(ft$slot_c - 1L)
         ctx$extra_pre <- c(ctx$extra_pre,
-          sprintf("%s = data[\"%s\"].astype(\"float64\")", fv_nm, fv_nm),
           sprintf("%s = data[\"%s\"].astype(\"int64\")", fr_nm, fr_nm),
           sprintf("%s = data[\"%s\"].astype(\"int64\")", fc_nm, fc_nm))
-        free_call <- sub(sprintf("^pm\\.(\\w+)\\(\"%s\"", nm), sprintf("pm.\\1(\"%s_free\"", nm), inner_dist)
-        free_call <- sub("\\)$", sprintf(", shape=%d)", n_free), free_call)
-        add(sprintf("%s_free = %s", nm, free_call))
-        add(sprintf("%s = pm.Deterministic(\"%s\", pt.set_subtensor(pt.as_tensor_variable(%s)[%s, %s], %s_free))",
-                    vnm, nm, fv_nm, fr_nm, fc_nm, nm))
-      } else {
-        j2p_stop("fix() on `", nm, "` only supports 1D or 2D parameters")
+        add(sprintf("%s = pm.Deterministic(\"%s\", pt.set_subtensor(pt.as_tensor_variable(%s)[%s, %s], %s))",
+                    vnm, nm, fv_nm, fr_nm, fc_nm, rhs_free))
       }
       ctx$sym[[nm]] <- sh
       next
@@ -1039,8 +1382,178 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
     ctx$sym[[nm]] <- sh
   }
 
-  # ---- 離散潛在變數 |> enumerate() 的精確單位層級 logsumexp 邊際化 ----
-  if (!is.null(ei)) {
+  # ---- 離散潛在變數 |> enumerate() 的精確邊際化（單一、多重笛卡兒積、以及 markov 前向演算法） ----
+  if (!is.null(ei) && identical(ei$mode, "markov")) {
+    es <- ei$enum_s
+    z_nm <- ei$z_nm
+    dims_e <- j2p_eval_dim(es$dim, data)
+    is_panel <- length(dims_e) == 2L
+    N_u <- if (is_panel) as.integer(dims_e[1]) else 1L
+    T_len <- as.integer(dims_e[length(dims_e)])
+    init_nm <- as.character(es$args$init)
+    trans_nm <- as.character(es$args$trans)
+    init_d <- ctx$sym[[init_nm]]$dims
+    trans_d <- ctx$sym[[trans_nm]]$dims
+    K <- as.integer(init_d[length(init_d)])
+    init_varies <- length(init_d) == 2L
+    trans_static <- length(trans_d) == 2L
+    init_c <- E(es$args$init)$code
+    trans_c <- E(es$args$trans)$code
+    c_sym <- paste0("_c_", z_nm)
+    add(sprintf("_em_cols_%s = []", z_nm))
+    add(sprintf("for %s in range(%d):", c_sym, K))
+    ut_env <- new.env(parent = emptyenv()); ut_env$u_expr <- NULL; ut_env$t_expr <- NULL
+    ctx$enum_c_names <- c_sym
+    for (di in ei$det_idx) {
+      ds <- stmts[[di]]
+      val_sub <- j2p_markov_subst(ds$value, z_nm, c_sym, ut_env, is_panel)
+      dr <- E(val_sub)
+      add(sprintf("    %s = %s", j2p_py_id(ds$name), dr$code))
+      ctx$sym[[ds$name]] <- list(type = "real", dims = dr$shape$dims)
+    }
+    obs_terms <- character()
+    for (oi in ei$obs_idx) {
+      os <- stmts[[oi]]; onm <- os$name
+      args_sub <- lapply(os$args, \(a) if (is.null(a)) NULL else j2p_markov_subst(a, z_nm, c_sym, ut_env, is_panel))
+      os_tmp <- os; os_tmp$args <- args_sub
+      dist_call <- sub(sprintf("^pm\\.(\\w+)\\(\"%s\", ", onm), "pm.\\1.dist(", pymc_dist(os_tmp))
+      o_expr <- sprintf("data_%s", onm)
+      if (os$dist %in% c("ordered_logistic", "ordered_probit", "categorical")) o_expr <- sprintf("data_%s - 1", onm)
+      ll_nm <- paste0("_ll_", onm, "_", z_nm)
+      add(sprintf("    %s = pm.logp(%s, %s)", ll_nm, dist_call, o_expr))
+      obs_terms <- c(obs_terms, ll_nm)
+    }
+    ctx$enum_c_names <- NULL
+    ll_sum <- paste(obs_terms, collapse = " + ")
+    if (is_panel) {
+      u_code <- j2p_expr(ut_env$u_expr, ctx, index_ctx = TRUE)$code
+      t_code <- j2p_expr(ut_env$t_expr, ctx, index_ctx = TRUE)$code
+      add(sprintf("    _ut_%s = %s * %d + %s", z_nm, u_code, T_len, t_code))
+      add(sprintf("    _em_cols_%s.append(pt.inc_subtensor(pt.zeros(%d)[_ut_%s], %s).reshape((%d, %d)))",
+                  z_nm, N_u * T_len, z_nm, ll_sum, N_u, T_len))
+    } else if (!is.null(ut_env$t_expr)) {
+      t_code <- j2p_expr(ut_env$t_expr, ctx, index_ctx = TRUE)$code
+      add(sprintf("    _em_cols_%s.append(pt.inc_subtensor(pt.zeros(%d)[%s], %s)[None, :])", z_nm, T_len, t_code, ll_sum))
+    } else {
+      add(sprintf("    _em_cols_%s.append((%s)[None, :])", z_nm, ll_sum))
+    }
+    add(sprintf("_emit_%s = pt.stack(_em_cols_%s, axis=2)", z_nm, z_nm))
+    if (init_varies) {
+      add(sprintf("_linit_%s = pt.log(%s) - pt.log(pt.sum(%s, axis=1, keepdims=True))", z_nm, init_c, init_c))
+    } else {
+      add(sprintf("_linit_%s = (pt.log(%s) - pt.log(pt.sum(%s)))[None, :]", z_nm, init_c, init_c))
+    }
+    add(sprintf("_lP_%s = pt.log(%s) - pt.log(pt.sum(%s, axis=-1, keepdims=True))", z_nm, trans_c, trans_c))
+    add(sprintf("_alpha_%s = _linit_%s + _emit_%s[:, 0, :]", z_nm, z_nm, z_nm))
+    add(sprintf("for _t_%s in range(1, %d):", z_nm, T_len))
+    if (trans_static) {
+      add(sprintf("    _alpha_%s = _emit_%s[:, _t_%s, :] + pm.math.logsumexp(_alpha_%s[:, :, None] + _lP_%s[None, :, :], axis=1)",
+                  z_nm, z_nm, z_nm, z_nm, z_nm))
+    } else {
+      add(sprintf("    _alpha_%s = _emit_%s[:, _t_%s, :] + pm.math.logsumexp(_alpha_%s[:, :, None] + _lP_%s[_t_%s - 1][None, :, :], axis=1)",
+                  z_nm, z_nm, z_nm, z_nm, z_nm, z_nm))
+    }
+    add(sprintf("pm.Potential(\"%s_hmm_marginal\", pt.sum(pm.math.logsumexp(_alpha_%s, axis=1)))", z_nm, z_nm))
+  } else if (!is.null(ei) && length(ei$enum_ss) >= 2L) {
+    ess <- ei$enum_ss
+    M_e <- length(ess)
+    z_nms <- ei$z_nms
+    N_u <- as.integer(j2p_eval_dim(ess[[1L]]$dim, data)[1L])
+    Nu_c <- if (is.name(ess[[1L]]$dim)) j2p_py_id(as.character(ess[[1L]]$dim)) else as.character(N_u)
+    Cs <- integer(M_e)
+    cinfos <- vector("list", M_e)
+    for (m in seq_len(M_e)) {
+      es <- ess[[m]]; dm <- j2p_eval_dim(es$dim, data)
+      if (as.integer(dm[1L]) != N_u) j2p_stop("multiple enumerate() variables must share the same unit count N")
+      if (identical(es$dist, "bernoulli")) {
+        if (length(dm) != 2L) j2p_stop("enumerate(bernoulli()) expects 2D dim = c(N, K)")
+        K_m <- as.integer(dm[2L])
+        if (K_m > 6L) j2p_stop("enumerate(bernoulli()) K = ", K_m, " too large")
+        Cs[m] <- as.integer(2L^K_m)
+        sts <- as.matrix(expand.grid(rep(list(0:1), K_m))); dimnames(sts) <- NULL; storage.mode(sts) <- "double"
+        st_nm <- paste0("enum_states_", es$name)
+        ctx$extra_data[[st_nm]] <- sts
+        ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"float64\")", st_nm, st_nm))
+        cinfos[[m]] <- list(dist = "bernoulli", K = K_m, st_nm = st_nm)
+      } else {
+        ci <- j2p_enum_cat_info(es, ctx$sym, data)
+        Cs[m] <- as.integer(ci$C)
+        cinfos[[m]] <- c(list(dist = "categorical"), ci)
+      }
+    }
+    C_tot <- as.integer(prod(Cs))
+    if (C_tot > 64L) j2p_stop("Cartesian product of enumerate() states (", C_tot, ") exceeds limit 64")
+    combo <- as.matrix(expand.grid(lapply(Cs, seq_len))) - 1L; dimnames(combo) <- NULL; storage.mode(combo) <- "integer"
+    ctx$extra_data[["enum_combo"]] <- combo
+    ctx$extra_pre <- c(ctx$extra_pre, "enum_combo = data[\"enum_combo\"].astype(\"int64\")")
+    for (m in seq_len(M_e)) {
+      es <- ess[[m]]; zm <- es$name; inf <- cinfos[[m]]
+      if (inf$dist == "bernoulli") {
+        pk_c <- E(es$args$p)$code
+        add(sprintf("_lpri_%s = (%s @ pt.log(%s) + (1.0 - %s) @ pt.log(1.0 - %s))", zm, inf$st_nm, pk_c, inf$st_nm, pk_c))
+      } else if (inf$kind == "p") {
+        pr_c <- E(inf$expr)$code
+        add(sprintf("_lpri_%s = pt.log(%s) - pt.log(pt.sum(%s))", zm, pr_c, pr_c))
+      } else if (!inf$unit_varying) {
+        add(sprintf("_lg_%s = %s * (%s)", zm, E(inf$k_expr)$code, E(inf$lin_expr)$code))
+        add(sprintf("_lpri_%s = _lg_%s - pm.math.logsumexp(_lg_%s)", zm, zm, zm))
+      } else {
+        add(sprintf("_lg_%s = (%s)[:, None] * (%s)[None, :]", zm, E(inf$lin_expr)$code, E(inf$k_expr)$code))
+        add(sprintf("_lpri_%s = _lg_%s - pm.math.logsumexp(_lg_%s, axis=1, keepdims=True)", zm, zm, zm))
+      }
+    }
+    c_syms <- paste0("_c_", z_nms)
+    st_syms <- paste0("_st_", z_nms)
+    add("_cols_all = []")
+    add(sprintf("for _g_enum in range(%d):", C_tot))
+    for (m in seq_len(M_e)) {
+      add(sprintf("    %s = int(enum_combo[_g_enum, %d])", c_syms[m], m - 1L))
+      if (cinfos[[m]]$dist == "bernoulli") {
+        add(sprintf("    %s = %s[%s]", st_syms[m], cinfos[[m]]$st_nm, c_syms[m]))
+        ctx$sym[[st_syms[m]]] <- list(type = "real", dims = cinfos[[m]]$K)
+      }
+    }
+    prior_terms <- vapply(seq_len(M_e), \(m) {
+      zm <- z_nms[m]; inf <- cinfos[[m]]
+      if (inf$dist == "categorical" && isTRUE(inf$unit_varying)) sprintf("_lpri_%s[:, %s]", zm, c_syms[m])
+      else sprintf("_lpri_%s[%s]", zm, c_syms[m])
+    }, "")
+    unit_env <- new.env(parent = emptyenv()); unit_env$unit_expr <- NULL
+    ctx$enum_c_names <- c_syms
+    subst_all <- function(ex) {
+      for (m in seq_len(M_e)) ex <- j2p_enum_subst(ex, z_nms[m], c_syms[m], as.name(st_syms[m]), unit_env)
+      ex
+    }
+    for (di in ei$det_idx) {
+      ds <- stmts[[di]]
+      dr <- E(subst_all(ds$value))
+      add(sprintf("    %s = %s", j2p_py_id(ds$name), dr$code))
+      ctx$sym[[ds$name]] <- list(type = "real", dims = dr$shape$dims)
+    }
+    obs_terms <- character()
+    for (oi in ei$obs_idx) {
+      os <- stmts[[oi]]; onm <- os$name
+      args_sub <- lapply(os$args, \(a) if (is.null(a)) NULL else subst_all(a))
+      os_tmp <- os; os_tmp$args <- args_sub
+      dist_call <- sub(sprintf("^pm\\.(\\w+)\\(\"%s\", ", onm), "pm.\\1.dist(", pymc_dist(os_tmp))
+      o_expr <- sprintf("data_%s", onm)
+      if (os$dist %in% c("ordered_logistic", "ordered_probit", "categorical")) o_expr <- sprintf("data_%s - 1", onm)
+      ll_nm <- paste0("_ll_", onm, "_all")
+      add(sprintf("    %s = pm.logp(%s, %s)", ll_nm, dist_call, o_expr))
+      obs_terms <- c(obs_terms, ll_nm)
+    }
+    ctx$enum_c_names <- NULL
+    ll_sum <- paste(obs_terms, collapse = " + ")
+    lpri_sum <- paste(prior_terms, collapse = " + ")
+    if (is.null(unit_env$unit_expr)) {
+      add(sprintf("    _cols_all.append(%s + %s)", lpri_sum, ll_sum))
+    } else {
+      u_code <- j2p_expr(unit_env$unit_expr, ctx, index_ctx = TRUE)$code
+      add(sprintf("    _cols_all.append(%s + pt.inc_subtensor(pt.zeros(%s)[%s], %s))", lpri_sum, Nu_c, u_code, ll_sum))
+    }
+    add("_lp_mat_all = pt.stack(_cols_all, axis=1)")
+    add("pm.Potential(\"enum_marginal\", pt.sum(pm.math.logsumexp(_lp_mat_all, axis=1)))")
+  } else if (!is.null(ei)) {
     es <- ei$enum_s
     z_nm <- ei$z_nm
     dims_e <- j2p_eval_dim(es$dim, data)

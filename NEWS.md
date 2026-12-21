@@ -1,3 +1,10 @@
+# jaba.ir 0.5.0
+
+* `jaba_to_stan()` and `jaba_to_pymc()` follow the updated jaba2ppl prototype. Newly translated: `|> tie()` (also
+  with `|> fix()`), `mixture()` (2 or K components, several outcomes), `wishart()`, `random_walk()`, `flat()`,
+  `markov() |> enumerate()` (latent transition and hidden Markov models, static or time-varying transitions), and
+  several independent `|> enumerate()` variables. `|> cut()` still stops: Stan and PyMC have no cut posterior.
+
 # jaba.ir 0.4.0
 
 * New `jaba_to_stan()` and `jaba_to_pymc()` translate a `jaba_model()` into a Stan program (for cmdstanr) or a PyMC

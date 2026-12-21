@@ -33,12 +33,13 @@ invisibly. \code{write_pymc_data()} needs the \pkg{jsonlite} package.
 The statements are translated as written (vectorized), not from the expanded graph. Latent variables become ordinary
 parameters, so Stan and PyMC sample them with the rest (full Bayes). Two vector indices \code{x[a, b]} pair up row by
 row, as in the model language. In PyMC, data used as an index is shifted to start at 0, and ordinal and categorical
-outcomes too. \code{|> enumerate()} of one categorical or Bernoulli variable (at most 64 joint states) is summed out;
-its observation level may be normal, Bernoulli or Poisson.
+outcomes too. Variables under \code{|> enumerate()} (categorical, Bernoulli, or \code{markov()} for latent transition
+and hidden Markov models; several independent ones allowed, at most 64 joint states) are summed out exactly per unit;
+the observation level may be normal, Bernoulli or Poisson. \code{|> fix()} and \code{|> tie()} (1D or 2D),
+\code{mixture()}, \code{wishart()}, \code{inv_wishart()}, \code{random_walk()} and \code{flat()} are translated.
 
-These stop with a message instead of translating: \code{|> cut()} (Stan and PyMC have no cut posterior),
-\code{|> tie()}, \code{mixture()}, \code{markov()}, \code{random_walk()}, \code{wishart()}, \code{flat()}, and more
-than one enumerated variable.
+\code{|> cut()} stops with a message: Stan and PyMC sample the joint posterior and have no cut posterior. So do
+named dimensions, more than 64 joint states, and \code{markov()} mixed with another enumerated variable.
 }
 \examples{
 m <- jaba_model({
