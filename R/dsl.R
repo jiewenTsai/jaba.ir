@@ -107,6 +107,10 @@ dsl_dists <- list(
   shash = list(args = c("mu", "sigma", "skew", "tail"),
     ir = \(a) call("dshash", mu = a$mu, sigma = a$sigma, nu = a$skew %||% 0, tau = a$tail %||% 1)),
   # 非對稱 Laplace（分量迴歸的工作概似）：mu 是 p 分量
+  # Laplace（Stan 的 double_exponential(mu, sigma)）：密度 exp(-|x - mu| / sigma) / (2 sigma)。
+  # 等於 dald(mu, sigma / 2, tau = 0.5)：tau (1 - tau) / s * exp(-0.5 |x - mu| / s)，s = sigma / 2
+  double_exponential = list(args = c("mu", "sigma"),
+    ir = \(a) call("dald", mu = a$mu, sigma = call("/", a$sigma, 2), tau = 0.5)),
   asymmetric_laplace = list(args = c("mu", "sigma", "p"), ir = \(a) call("dald", mu = a$mu, sigma = a$sigma, tau = a$p)),
   poisson = list(args = c("mu", "log"), ir = \(a) {
     dsl_one_of(a, c("mu", "log"), "poisson")

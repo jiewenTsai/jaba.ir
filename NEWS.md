@@ -1,3 +1,10 @@
+# jaba.ir 0.4.2
+
+* New `double_exponential(mu, sigma)` in the model language (Stan's name): the Laplace density
+  `exp(-|x - mu| / sigma) / (2 sigma)`, the prior of the Bayesian lasso. It lowers to the IR's
+  `dald(mu, sigma / 2, tau = 0.5)`, so every engine that has the asymmetric Laplace has it too.
+  `jaba_to_stan()` writes `double_exponential(mu, sigma)` and `jaba_to_pymc()` writes `pm.Laplace(mu, b = sigma)`.
+
 # jaba.ir 0.4.1
 
 * New `inv_gamma(alpha, beta)` in the model language, with Stan's name and parameters: the density is proportional to
