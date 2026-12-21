@@ -71,7 +71,7 @@ j2p_const <- function(e, data) {
 
 # 參數的支撐 → 下界、上界（字串，Stan 語法）
 j2p_bounds <- function(s, data) {
-  pos <- c("lognormal", "exponential", "gamma", "half_normal", "pc_sd", "pc_prec", "half_flat", "weibull")
+  pos <- c("lognormal", "exponential", "gamma", "inv_gamma", "half_normal", "pc_sd", "pc_prec", "half_flat", "weibull")
   lo <- NULL; hi <- NULL
   if (s$dist %in% pos) lo <- "0"
   if (s$dist %in% c("beta", "beta_proportion")) { lo <- "0"; hi <- "1" }

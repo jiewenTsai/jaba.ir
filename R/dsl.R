@@ -86,6 +86,9 @@ dsl_dists <- list(
   flat = list(args = character(0), ir = \(a) call("dflat")),
   half_flat = list(args = character(0), ir = \(a) call("dhalfflat")),
   gamma = list(args = c("alpha", "beta"), ir = \(a) call("dgamma", shape = a$alpha, scale = call("/", 1, a$beta))),
+  # 逆 Gamma（Stan 的 inv_gamma(alpha, beta)）：密度 ∝ x^(-alpha-1) exp(-beta / x)，beta 是尺度。
+  # IR 的 dinvgamma 是 (shape, rate)，密度裡的尺度是 1 / rate（jaba 的 vec_dist$dinvgamma），所以 rate = 1 / beta
+  inv_gamma = list(args = c("alpha", "beta"), ir = \(a) call("dinvgamma", shape = a$alpha, rate = call("/", 1, a$beta))),
   beta = list(args = c("alpha", "beta"), ir = \(a) call("dbeta", shape1 = a$alpha, shape2 = a$beta)),
   uniform = list(args = c("lower", "upper"), ir = \(a) call("dunif", min = a$lower, max = a$upper)),
   bernoulli = list(args = c("p", "logit", "probit"), ir = \(a) call("dbern", prob = dsl_prob(a, "bernoulli"))),

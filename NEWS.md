@@ -1,3 +1,12 @@
+# jaba.ir 0.4.1
+
+* New `inv_gamma(alpha, beta)` in the model language, with Stan's name and parameters: the density is proportional to
+  `x^(-alpha - 1) exp(-beta / x)`, so `beta` is a scale. It lowers to the IR's `dinvgamma(shape = alpha, rate = 1 / beta)`
+  (the IR's inverse gamma puts `1 / rate` in the density, as jaba's `vec_dist$dinvgamma` does). Variances can now be
+  written as variances, `s2 ~ inv_gamma(3, 2)` with `y ~ normal(mu, sqrt(s2))`, instead of as precisions with a gamma
+  prior. `jaba_to_stan()` writes `inv_gamma(alpha, beta)` and `jaba_to_pymc()` writes `pm.InverseGamma(alpha, beta)`,
+  both with a lower bound of 0.
+
 # jaba.ir 0.4.0
 
 * New `jaba_to_stan()` and `jaba_to_pymc()` translate a `jaba_model()` into a Stan program (for cmdstanr) or a PyMC
