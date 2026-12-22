@@ -68,6 +68,12 @@ dist_spec_of <- function(dist) {
   if (!is.null(spec)) return(spec)
   reg <- jaba_side(".jaba_reg")
   fn <- if (!is.null(reg)) reg$dist[[dist]]
+  # 模型語言登記的分配（options(jaba.ir.custom_dists = )）：IR 名稱是 d_<名稱>，引數名稱就是參數名稱
+  custom <- getOption("jaba.ir.custom_dists", list())
+  if (is.null(fn) && startsWith(dist, "d_") && !is.null(custom[[substring(dist, 3)]])) {
+    par_names <- as.character(custom[[substring(dist, 3)]])
+    return(list(pos = par_names, canon = par_names, alt = list()))
+  }
   if (is.null(fn)) {
     stop(sprintf("jaba: unknown distribution %s(); add it with jaba_register(dist = )", dist), call. = FALSE)
   }

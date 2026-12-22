@@ -75,7 +75,7 @@ jaba <- function(expr) {
 # 分配：引數名稱（PyMC／Stan 的名稱，依位置順序）、哪些引數是向量（vec）或矩陣（mat）、
 # 每次抽出的形狀（out：scalar 一個數、vector 長度 K、matrix K × K、series 連續序列、markov 一階離散馬可夫鏈），
 # 以及翻成 IR 標準形式分配的函數（ir；引數是已翻好的式子）
-dsl_dists <- list(
+dsl_builtin_dists <- list(
   normal = list(args = c("mu", "sigma"), ir = \(a) call("dnorm", mean = a$mu, sd = a$sigma)),
   lognormal = list(args = c("mu", "sigma"), ir = \(a) call("dlnorm", meanlog = a$mu, sdlog = a$sigma)),
   half_normal = list(args = "sigma", ir = \(a) call("T", call("dnorm", mean = 0, sd = a$sigma), 0, Inf)),
@@ -476,11 +476,11 @@ dsl_mix_comp_expr <- function(comp, default_obs = NULL, strict = TRUE) {
     if (!is.name(obs_sym)) {
       stop("jaba_model: mixture() target must be a variable name: ", deparse1(obs_sym), call. = FALSE)
     }
-    if (!is.call(rhs) || !is.name(rhs[[1]]) || !as.character(rhs[[1]]) %in% names(dsl_dists)) {
+    if (!is.call(rhs) || !is.name(rhs[[1]]) || !as.character(rhs[[1]]) %in% names(dsl_dists())) {
       stop("jaba_model: mixture() component must be a distribution call: ", deparse1(rhs), call. = FALSE)
     }
     m <- dsl_match(rhs)
-    spec <- dsl_dists[[m$dist]]
+    spec <- dsl_dists()[[m$dist]]
     if (!is.null(spec$out) || !is.function(spec$ir) || length(spec$vec) > 0L || length(spec$mat) > 0L) {
       stop(sprintf("jaba_model: mixture() component `%s()` is not supported (use scalar-parameter univariate distributions)",
         m$dist), call. = FALSE)
@@ -640,7 +640,7 @@ dsl_statement <- function(s, strict = TRUE) {
   name <- lhs_vars[1]
   peeled <- dsl_peel_pipes(rhs, name, strict = strict)
   base_rhs <- peeled$rhs
-  is_dist <- is.call(base_rhs) && is.name(base_rhs[[1]]) && as.character(base_rhs[[1]]) %in% names(dsl_dists)
+  is_dist <- is.call(base_rhs) && is.name(base_rhs[[1]]) && as.character(base_rhs[[1]]) %in% names(dsl_dists())
 
   if (!is_tilde) {
     if (is_dist || !is.null(peeled$method) || !is.null(peeled$fix) || !is.null(peeled$tie) ||
@@ -661,7 +661,7 @@ dsl_statement <- function(s, strict = TRUE) {
 # 分配呼叫的引數依名稱對好（位置引數依 dsl_dists 的順序），dim / lower / upper / observed 另外取出
 dsl_match <- function(rhs) {
   dist <- as.character(rhs[[1]])
-  spec <- dsl_dists[[dist]]
+  spec <- dsl_dists()[[dist]]
   args <- as.list(rhs)[-1]
   nm <- names(args) %||% rep("", length(args))
   dim <- args[["dim"]]
@@ -686,6 +686,28 @@ dsl_match <- function(rhs) {
   nm[pos] <- free[seq_along(pos)]
   names(args) <- nm
   list(dist = dist, args = args, dim = dim, lower = lower, upper = upper, observed = observed)
+}
+
+# 內建的分配加上使用者登記的。登記的方式是 options(jaba.ir.custom_dists = list(名稱 = 引數名稱的向量))，
+# 只收每列一個數、引數都是純量的分配，翻成 IR 的 d_<名稱>(引數 = ...)。
+# 密度不在 jaba.ir 裡：後端要認得 d_<名稱>（jaba.cond 用 cond_distribution() 登記）
+dsl_dists <- function() {
+  custom <- getOption("jaba.ir.custom_dists", list())
+  if (length(custom) == 0L) return(dsl_builtin_dists)
+  clash <- intersect(names(custom), names(dsl_builtin_dists))
+  if (length(clash) > 0L) {
+    stop(sprintf("jaba_model: custom distribution `%s` has the name of a built-in distribution", clash[1]), call. = FALSE)
+  }
+  c(dsl_builtin_dists, lapply(stats::setNames(names(custom), names(custom)), \(nm) {
+    args <- as.character(custom[[nm]])
+    list(args = args, ir = \(a) {
+      missing <- setdiff(args, names(a))
+      if (length(missing) > 0L) {
+        stop(sprintf("jaba_model: %s() needs the argument %s", nm, paste(missing, collapse = ", ")), call. = FALSE)
+      }
+      as.call(c(list(as.name(paste0("d_", nm))), a[args]))
+    })
+  }))
 }
 
 # lower =、upper = 可用的分配：翻成截斷 T(分配, lower, upper)
@@ -1155,7 +1177,7 @@ dsl_mat_arg <- function(e, ctx, label, n = 1L, i = NULL) {
 
 # 一個分配的引數翻好：純量引數依 n 列加 [i]；向量、矩陣引數見上。回傳 list(args, K)
 dsl_dist_args <- function(s, ctx, n, i) {
-  spec <- dsl_dists[[s$dist]]
+  spec <- dsl_dists()[[s$dist]]
   out <- list()
   K <- integer()
   for (nm in names(s$args)) {
@@ -1407,7 +1429,7 @@ dsl_markov <- function(s, ctx, dim, iv) {
 
 # 一個分配敘述（未知數或觀測）→ IR 敘述的清單，並記下左邊的形狀
 dsl_dist_stmt <- function(s, ctx, iv) {
-  spec <- dsl_dists[[s$dist]]
+  spec <- dsl_dists()[[s$dist]]
   out_type <- spec$out %||% "scalar"
   i <- iv$i
   j <- iv$j
@@ -1613,7 +1635,7 @@ dsl_resolve_ordered_axis <- function(ord_spec, dims, dnames, name, ctx) {
 # tie() 降階：產生單一自由參數 <name>_free[1:M]（每個拘束群只計一次先驗）+ 決定性映射 <name>[...] <- ...
 # 可與 fix() 與 ordered() 任意組合，支援 1D / 2D / 3D 純量分配參數
 dsl_tie_stmt <- function(s, ctx, iv) {
-  spec <- dsl_dists[[s$dist]]
+  spec <- dsl_dists()[[s$dist]]
   if (!is.null(spec$out)) {
     stop(sprintf("jaba_model: tie() is available for univariate distributions, not %s()", s$dist), call. = FALSE)
   }
@@ -1870,7 +1892,7 @@ dsl_lkj <- function(s, ctx, dim) {
 
 # censor()：在界限上或超出界限的值換成 NA，另加 y_cens[i] ~ dinterval(y[i], y_limits[i, 1:2])
 dsl_censor <- function(s, ctx, iv, y) {
-  if (!is.null(dsl_dists[[s$dist]]$out) || !is.null(dim(y))) {
+  if (!is.null(dsl_dists()[[s$dist]]$out) || !is.null(dim(y))) {
     stop(sprintf("jaba_model: censor() is for univariate distributions and vector data (`%s`)", s$name), call. = FALSE)
   }
   if (anyNA(y)) stop(sprintf("jaba_model: censor(): `%s` has missing values; drop those rows (long format)", s$name), call. = FALSE)
@@ -2330,7 +2352,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
       overrides <- c(overrides, cs$data)
     }
     if (!is.null(s$ordered) && is.null(s$tie)) {
-      if (!is.null(dsl_dists[[s$dist]]$out)) {
+      if (!is.null(dsl_dists()[[s$dist]]$out)) {
         stop(sprintf("jaba_model: ordered() is available for univariate distributions, not %s()", s$dist), call. = FALSE)
       }
       ax <- dsl_resolve_ordered_axis(s$ordered, ctx$dims[[s$name]], ctx$dim_names[[s$name]], s$name, ctx)
@@ -2338,7 +2360,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
       ordered_axis_map[[s$name]] <- ax
     }
     if (!is.null(s$fix) && is.null(s$tie)) {
-      if (!is.null(dsl_dists[[s$dist]]$out)) {
+      if (!is.null(dsl_dists()[[s$dist]]$out)) {
         stop(sprintf("jaba_model: fix() is available for univariate distributions, not %s()", s$dist), call. = FALSE)
       }
       vals <- dsl_eval(s$fix, ctx, paste0("fix() of `", s$name, "`"))
