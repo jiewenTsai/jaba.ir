@@ -293,28 +293,26 @@ ir_standardize_mv <- function(flat) {
 
 # 迴圈格點：每一列是一組迴圈變數的值；內層範圍依賴外層變數時逐列求值
 ir_loop_grid <- function(loops, env) {
-  grid <- data.frame(.row = 1L)
+  # 逐欄用向量處理：data.frame 的列索引會替每一列產生不重複的列名，大資料時又慢又占記憶體
+  n <- 1L
+  cols <- list()
   for (lp in loops) {
-    uses_outer <- any(all.vars(lp$range) %in% names(grid))
+    uses_outer <- any(all.vars(lp$range) %in% names(cols))
     if (!uses_outer) {
       vals <- eval(lp$range, env)
-      grid <- grid[rep(seq_len(nrow(grid)), each = length(vals)), , drop = FALSE]
-      grid[[lp$var]] <- rep(vals, times = nrow(grid) / length(vals))
+      cols <- lapply(cols, rep, each = length(vals))
+      cols[[lp$var]] <- rep(vals, times = n)
+      n <- n * length(vals)
     } else {
-      pieces <- lapply(seq_len(nrow(grid)), \(r) {
-        vals <- eval(lp$range, as.list(grid[r, , drop = FALSE]), env)
-        piece <- grid[rep(r, length(vals)), , drop = FALSE]
-        piece[[lp$var]] <- vals
-        piece
-      })
-      grid <- do.call(rbind, pieces)
+      vals <- lapply(seq_len(n), \(r) eval(lp$range, lapply(cols, `[`, r), env))
+      len <- lengths(vals)
+      cols <- lapply(cols, rep, times = len)
+      cols[[lp$var]] <- as.integer(unlist(vals))
+      n <- sum(len)
     }
   }
-  g <- as.matrix(grid[setdiff(names(grid), ".row")])
-  storage.mode(g) <- "integer"
-  rownames(g) <- NULL
-  if (ncol(g) == 0) g <- matrix(integer(0), 1, 0)
-  g
+  if (length(cols) == 0) return(matrix(integer(0), 1, 0))
+  matrix(as.integer(unlist(cols, use.names = FALSE)), n, length(cols), dimnames = list(NULL, names(cols)))
 }
 
 # 運算式裡所有 v[...] 參考（含索引裡的巢狀參考，例如 a[item[k]] 的 item[k]）
