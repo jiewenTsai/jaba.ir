@@ -3,8 +3,9 @@
 Brings the 0.4.1 and 0.4.2 work (developed beside 0.5.0) onto 0.5.0.
 
 * Distributions of your own in the model language: `options(jaba.ir.custom_dists = list(name = c("arg1", "arg2")))`
-  makes `x ~ name(arg1, arg2)` legal and lowers it to the IR distribution `d_name`. `dsl_dists` is now a function,
-  `dsl_dists()`, that returns the built-in table plus these; the engine has to supply the density.
+  makes `x ~ name(arg1, arg2)` legal and lowers it to the IR distribution `d_name`. `dsl_dists` stays the
+  built-in table (jaba and jaba.torch read `names(dsl_dists)`); the new `dsl_dist_table()` returns it plus the
+  registered ones. The engine has to supply the density.
 * Faster IR assembly for large data: index ranges are expanded for all rows at once and identical ranges share one
   vector; loop index tables no longer carry per-row names.
 * New `double_exponential(mu, sigma)` in the model language (Stan's name): the Laplace density

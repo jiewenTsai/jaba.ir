@@ -3,6 +3,7 @@
 
 export("%||%")
 export(bugs_ir)
+export(dsl_dist_table)
 export(dsl_dists)
 export(dsl_set_inference)
 export(dsl_translate)

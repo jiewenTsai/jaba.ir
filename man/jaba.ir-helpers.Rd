@@ -1,6 +1,7 @@
 \name{jaba.ir-helpers}
 \alias{\%||\%}
 \alias{dsl_dists}
+\alias{dsl_dist_table}
 \alias{index_col}
 \alias{ir_adjacency}
 \alias{ir_ancestors}
