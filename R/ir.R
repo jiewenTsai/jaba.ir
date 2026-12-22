@@ -94,7 +94,11 @@ ir_ref <- function(e, grid_env, env, static_names, n_rows) {
       lo <- rep_len(as.integer(eval(ix[[2]], grid_env, env)), n_rows)
       hi <- rep_len(as.integer(eval(ix[[3]], grid_env, env)), n_rows)
       if (anyNA(c(lo, hi))) return(NULL)
-      return(mapply(seq.int, lo, hi, SIMPLIFY = FALSE))
+      # 範圍相同的列共用同一個向量（最常見的是每一列都是 1:K）：清單裡只多一個指標，不是每列一份
+      key <- lo * (max(hi) + 1) + hi
+      first <- which(!duplicated(key))
+      segs <- mapply(seq.int, lo[first], hi[first], SIMPLIFY = FALSE)
+      return(segs[match(key, key[first])])
     }
     v <- eval(ix, grid_env, env)
     if (!is.numeric(v) || anyNA(v)) return(NULL)
@@ -109,6 +113,32 @@ ir_ref_elems <- function(ref, dims, n_rows) {
   n_elem <- prod(dims)
   if (ref$bare) {
     return(list(row = rep(seq_len(n_rows), each = n_elem), elem = rep(seq_len(n_elem), n_rows)))
+  }
+  # 每一列在各軸的長度都相同時（最常見：整個範圍 d[item, ]、或每列一樣長的範圍），
+  # 各軸排成「長度 × 列」的矩陣，用同一組位置一次展開，不逐列做
+  mats <- lapply(seq_along(ref$axes), \(a) {
+    ax <- ref$axes[[a]]
+    if (is.null(ax)) return(list(full = seq_len(dims[a])))
+    if (!is.list(ax)) return(matrix(ax, 1L))
+    len <- lengths(ax)
+    if (length(len) != n_rows || any(len != len[1L])) return(NULL)
+    matrix(unlist(ax, use.names = FALSE), len[1L])
+  })
+  if (!any(vapply(mats, is.null, logical(1)))) {
+    L <- vapply(mats, \(m) if (is.matrix(m)) nrow(m) else length(m$full), integer(1))
+    P <- prod(L)
+    if (P == 1L) {
+      return(list(row = seq_len(n_rows), elem = ir_linear_index(lapply(mats, as.vector), dims)))
+    }
+    j <- seq_len(P) - 1L
+    rep_each <- cumprod(c(1L, L))[seq_along(L)]
+    cols <- lapply(seq_along(mats), \(a) {
+      at <- (j %/% rep_each[a]) %% L[a] + 1L
+      m <- mats[[a]]
+      if (!is.matrix(m)) return(rep(m$full[at], n_rows))
+      as.vector(m[at, , drop = FALSE])
+    })
+    return(list(row = rep(seq_len(n_rows), each = P), elem = ir_linear_index(cols, dims)))
   }
   axes <- lapply(seq_along(ref$axes), \(a) ref$axes[[a]] %||% rep(list(seq_len(dims[a])), n_rows))
   if (!any(vapply(axes, is.list, logical(1)))) {
@@ -383,8 +413,12 @@ ir_var_table <- function(decls, data, inits = list()) {
       n_axis <- if (length(refs) == 0) 0 else max(lengths(lapply(refs, `[[`, "axes")))
       if (n_axis == 0) 1L else {
         vapply(seq_len(n_axis), \(a) {
-          vals <- unlist(lapply(refs, \(r) if (length(r$axes) >= a) unlist(r$axes[[a]])))
-          if (length(vals) == 0) NA_integer_ else max(vals)
+          # 每個參考各自取最大值，不把所有列的索引接成一條
+          vals <- unlist(lapply(refs, \(r) {
+            ax <- if (length(r$axes) >= a) r$axes[[a]]
+            if (length(ax) > 0) max(if (is.list(ax)) unlist(ax, use.names = FALSE) else ax)
+          }))
+          if (length(vals) == 0) NA_integer_ else as.integer(max(vals))
         }, integer(1))
       }
     }
