@@ -1,11 +1,16 @@
-# jaba.ir 0.4.2
+# jaba.ir 0.5.1
 
+Brings the 0.4.1 and 0.4.2 work (developed beside 0.5.0) onto 0.5.0.
+
+* Distributions of your own in the model language: `options(jaba.ir.custom_dists = list(name = c("arg1", "arg2")))`
+  makes `x ~ name(arg1, arg2)` legal and lowers it to the IR distribution `d_name`. `dsl_dists` is now a function,
+  `dsl_dists()`, that returns the built-in table plus these; the engine has to supply the density.
+* Faster IR assembly for large data: index ranges are expanded for all rows at once and identical ranges share one
+  vector; loop index tables no longer carry per-row names.
 * New `double_exponential(mu, sigma)` in the model language (Stan's name): the Laplace density
   `exp(-|x - mu| / sigma) / (2 sigma)`, the prior of the Bayesian lasso. It lowers to the IR's
   `dald(mu, sigma / 2, tau = 0.5)`, so every engine that has the asymmetric Laplace has it too.
   `jaba_to_stan()` writes `double_exponential(mu, sigma)` and `jaba_to_pymc()` writes `pm.Laplace(mu, b = sigma)`.
-
-# jaba.ir 0.4.1
 
 * New `inv_gamma(alpha, beta)` in the model language, with Stan's name and parameters: the density is proportional to
   `x^(-alpha - 1) exp(-beta / x)`, so `beta` is a scale. It lowers to the IR's `dinvgamma(shape = alpha, rate = 1 / beta)`
@@ -13,6 +18,13 @@
   written as variances, `s2 ~ inv_gamma(3, 2)` with `y ~ normal(mu, sqrt(s2))`, instead of as precisions with a gamma
   prior. `jaba_to_stan()` writes `inv_gamma(alpha, beta)` and `jaba_to_pymc()` writes `pm.InverseGamma(alpha, beta)`,
   both with a lower bound of 0.
+
+# jaba.ir 0.5.0
+
+* `jaba_to_stan()` and `jaba_to_pymc()` follow the updated jaba2ppl prototype. Newly translated: `|> tie()` (also
+  with `|> fix()`), `mixture()` (2 or K components, several outcomes), `wishart()`, `random_walk()`, `flat()`,
+  `markov() |> enumerate()` (latent transition and hidden Markov models, static or time-varying transitions), and
+  several independent `|> enumerate()` variables. `|> cut()` still stops: Stan and PyMC have no cut posterior.
 
 # jaba.ir 0.4.0
 

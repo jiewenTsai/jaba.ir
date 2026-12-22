@@ -24,25 +24,29 @@ j2p_parse <- function(model, data, strict = TRUE) {
   body <- model$expr
   stmts <- lapply(as.list(body)[-1], dsl_statement, strict = strict)
   for (s in stmts) {
-    # mixture() 剖析後是 dist = "loglik" 加上 s$mixture（原型只看 dist，漏掉了它，報的是「cannot translate NULL」）
-    if (!is.null(s$mixture) || (isTRUE(s$standalone_ll) && !identical(s$dist, "loglik"))) {
-      j2p_stop("mixture() is not supported yet")
+    if (!is.null(s$cut)) {
+      j2p_stop("`|> cut()` on `", s$name, "` is a two-step cut-posterior estimator and has no full-Bayes Stan / PyMC equivalent")
     }
-    for (f in c("tie", "cut")) {
-      if (!is.null(s[[f]])) j2p_stop("`|> ", f, "()` on `", s$name, "` is not supported yet")
+    if (!is.null(s$method) && s$method$name == "enumerate" && !(s$dist %in% c("categorical", "bernoulli", "markov"))) {
+      j2p_stop("`", s$name, " |> enumerate()` is only supported for categorical(), bernoulli(), and markov()")
     }
-    if (!is.null(s$method) && s$method$name == "enumerate" && !(s$dist %in% c("categorical", "bernoulli"))) {
-      j2p_stop("`", s$name, " |> enumerate()` is only supported for categorical() and bernoulli() so far")
-    }
-    if (s$kind == "stoch" && s$dist %in% c("markov", "random_walk", "mixture", "wishart", "flat")) {
-      j2p_stop("distribution `", s$dist, "()` is not supported yet")
+    if (s$kind == "stoch" && identical(s$dist, "markov") && (is.null(s$method) || !identical(s$method$name, "enumerate"))) {
+      j2p_stop("`", s$name, " ~ markov(...)` requires `|> enumerate()` for Stan / PyMC marginalization")
     }
   }
   stmts <- dsl_order(stmts)
   for (k in seq_along(stmts)) {
     s <- stmts[[k]]
     if (s$kind == "stoch") {
-      stmts[[k]]$role <- if (identical(s$dist, "loglik") || !is.null(data[[s$name]])) "obs" else "param"
+      is_mix <- !is.null(s$mixture)
+      if (is_mix || identical(s$dist, "loglik")) {
+        stmts[[k]]$role <- "obs"
+        if (is.na(s$name) || !nzchar(s$name)) {
+          stmts[[k]]$name <- sprintf("mix_obs_%d", k)
+        }
+      } else {
+        stmts[[k]]$role <- if (!is.null(data[[s$name]])) "obs" else "param"
+      }
     } else {
       stmts[[k]]$role <- "determ"
     }
@@ -118,7 +122,8 @@ j2p_expr <- function(e, ctx, index_ctx = FALSE) {
   }
   if (is.name(e)) {
     nm <- as.character(e)
-    if (!is.null(ctx$enum_c_name) && identical(nm, ctx$enum_c_name)) {
+    c_nms <- ctx$enum_c_names %||% ctx$enum_c_name
+    if (!is.null(c_nms) && nm %in% c_nms) {
       if (tgt == "pymc" && !index_ctx) {
         return(list(code = sprintf("(%s + 1)", nm), shape = list(type = "int", dims = integer())))
       }
@@ -433,7 +438,7 @@ j2p_symbols <- function(stmts, data) {
 j2p_param_shape <- function(s, data, sym) {
   d <- j2p_eval_dim(s$dim, data)
   if (s$dist == "lkj_corr") return(list(type = "real", dims = c(d, d)))
-  if (s$dist == "inv_wishart") {
+  if (s$dist %in% c("inv_wishart", "wishart")) {
     sg <- s$args$Sigma
     K <- NULL
     if (is.name(sg) && !is.null(sym[[as.character(sg)]])) {
@@ -441,10 +446,11 @@ j2p_param_shape <- function(s, data, sym) {
     } else if (is.call(sg) && identical(sg[[1]], as.name("diag")) && length(sg) >= 2L) {
       K <- j2p_const(sg[[2]], data)
     }
-    if (is.null(K) || is.na(K)) j2p_stop("cannot find the dimension K of inv_wishart `", s$name, "`")
+    if (is.null(K) || is.na(K)) j2p_stop("cannot find the dimension K of ", s$dist, " `", s$name, "`")
     return(list(type = "real", dims = c(as.integer(K), as.integer(K))))
   }
-  if (s$dist == "ar1") return(list(type = "real", dims = d))
+  if (s$dist %in% c("ar1", "random_walk")) return(list(type = "real", dims = d))
+  if (s$dist == "markov") return(list(type = "int", dims = d))
   if (s$dist == "dirichlet") {
     K <- NULL
     al <- s$args$alpha
@@ -482,19 +488,131 @@ j2p_param_shape <- function(s, data, sym) {
   list(type = "real", dims = d %||% integer())
 }
 
-# ---- 5. 離散潛在變數（|> enumerate()）相依分析與 AST 代換 ----
+# ---- 4b. 統一 fix() 與 tie() 映射規格（1D / 2D，兩者可單獨或疊用） ----
+j2p_fix_tie_spec <- function(s, sh, data) {
+  nm <- s$name
+  dims <- sh$dims
+  if (!(length(dims) %in% c(1L, 2L))) {
+    j2p_stop("fix() / tie() on `", nm, "` only supports 1D or 2D parameters")
+  }
+  n_el <- as.integer(prod(dims))
+  skip_vars <- character()
+
+  fix_vec <- rep(NA_real_, n_el)
+  if (!is.null(s$fix)) {
+    skip_vars <- union(skip_vars, all.vars(s$fix))
+    fraw <- eval(s$fix, envir = data, enclos = baseenv())
+    if (!is.numeric(fraw)) j2p_stop("fix() mask for `", nm, "` must be numeric")
+    if (!is.null(dim(fraw)) && !identical(as.integer(dim(fraw)), dims)) {
+      j2p_stop("fix() mask dims mismatch for `", nm, "`")
+    }
+    if (length(fraw) == 1L) fraw <- rep(fraw, n_el)
+    if (length(fraw) != n_el) j2p_stop("fix() mask length mismatch for `", nm, "`")
+    fix_vec <- as.numeric(as.vector(fraw))
+  }
+
+  tie_vec <- rep(NA, n_el)
+  if (!is.null(s$tie)) {
+    skip_vars <- union(skip_vars, all.vars(s$tie))
+    traw <- eval(s$tie, envir = data, enclos = baseenv())
+    if (!is.null(dim(traw)) && !identical(as.integer(dim(traw)), dims)) {
+      j2p_stop("tie() map dims mismatch for `", nm, "`")
+    }
+    if (length(traw) == 1L) traw <- rep(traw, n_el)
+    if (length(traw) != n_el) j2p_stop("tie() map length mismatch for `", nm, "`")
+    tie_vec <- as.vector(traw)
+  }
+
+  is_fixed <- !is.na(fix_vec)
+  if (!is.null(s$fix) && !is.null(s$tie) && any(is_fixed) && any(!is_fixed)) {
+    fix_lbls <- unique(as.character(tie_vec[is_fixed & !is.na(tie_vec)]))
+    free_lbls <- unique(as.character(tie_vec[!is_fixed & !is.na(tie_vec)]))
+    clash <- intersect(fix_lbls, free_lbls)
+    if (length(clash) > 0L) {
+      j2p_stop("tie() label `", clash[1L], "` on `", nm, "` mixes fixed and free elements")
+    }
+  }
+
+  free_map <- rep(0L, n_el)
+  keys <- character()
+  for (pos in seq_len(n_el)) {
+    if (is_fixed[pos]) next
+    lbl <- tie_vec[pos]
+    key <- if (is.na(lbl)) paste0("F:", pos) else paste0("T:", as.character(lbl))
+    m <- match(key, keys)
+    if (is.na(m)) {
+      keys <- c(keys, key)
+      m <- length(keys)
+    }
+    free_map[pos] <- m
+  }
+  M <- as.integer(length(keys))
+  if (M == 0L) j2p_stop("fix() / tie() on `", nm, "` leaves zero free parameters")
+
+  fill_pos <- which(!is_fixed)
+  n_fill <- as.integer(length(fill_pos))
+  fix_val <- ifelse(is_fixed, fix_vec, 0.0)
+  if (length(dims) == 2L) dim(fix_val) <- dims
+  src_idx <- as.integer(free_map[fill_pos])
+
+  out <- list(
+    n_free = M, n_fill = n_fill, fix_val = fix_val,
+    src_idx = src_idx, has_tie = !is.null(s$tie), skip_vars = skip_vars
+  )
+  if (length(dims) == 1L) {
+    out$slot_idx <- as.integer(fill_pos)
+  } else {
+    rc <- arrayInd(fill_pos, dims)
+    out$slot_r <- as.integer(rc[, 1])
+    out$slot_c <- as.integer(rc[, 2])
+  }
+  out
+}
+
+# ---- 5. 離散潛在變數（|> enumerate()：單一、多重笛卡兒積、以及 markov LTA/HMM） ----
 j2p_enum_info <- function(stmts) {
   eidx <- which(vapply(stmts, \(s) !is.null(s$method) && identical(s$method$name, "enumerate"), logical(1)))
   if (length(eidx) == 0L) return(NULL)
-  if (length(eidx) > 1L) j2p_stop("multiple `|> enumerate()` variables are not supported yet")
-  ei <- eidx[1L]
-  es <- stmts[[ei]]
-  z_nm <- es$name
-  dep_vars <- z_nm
+  dists_e <- vapply(stmts[eidx], `[[`, "", "dist")
+  if (any(dists_e == "markov")) {
+    if (length(eidx) > 1L) {
+      j2p_stop("combining markov() |> enumerate() with another enumerate() variable is not supported yet")
+    }
+    ei <- eidx[1L]
+    es <- stmts[[ei]]
+    z_nm <- es$name
+    dep_vars <- z_nm
+    det_idx <- integer()
+    obs_idx <- integer()
+    for (k in seq_along(stmts)) {
+      if (k == ei) next
+      s <- stmts[[k]]
+      if (s$role == "determ") {
+        if (any(all.vars(s$value) %in% dep_vars)) {
+          det_idx <- c(det_idx, k)
+          dep_vars <- union(dep_vars, s$name)
+        }
+      } else if (s$role == "obs") {
+        av <- unique(c(unlist(lapply(s$args, all.vars)),
+                       if (!is.null(s$mixture)) c(all.vars(s$mixture$weight), unlist(lapply(s$mixture$comps, all.vars)))))
+        if (any(av %in% dep_vars)) obs_idx <- c(obs_idx, k)
+      } else {
+        av <- unique(unlist(lapply(s$args, all.vars)))
+        if (any(av %in% dep_vars)) {
+          j2p_stop("`", s$name, "` depends on markov latent `", z_nm, "`, which is not supported yet")
+        }
+      }
+    }
+    return(list(mode = "markov", enum_idx = eidx, enum_ss = stmts[eidx], enum_s = es,
+                z_nms = z_nm, z_nm = z_nm, det_idx = det_idx, obs_idx = obs_idx))
+  }
+
+  z_nms <- vapply(stmts[eidx], `[[`, "", "name")
+  dep_vars <- z_nms
   det_idx <- integer()
   obs_idx <- integer()
   for (k in seq_along(stmts)) {
-    if (k == ei) next
+    if (k %in% eidx) next
     s <- stmts[[k]]
     if (s$role == "determ") {
       if (any(all.vars(s$value) %in% dep_vars)) {
@@ -502,16 +620,132 @@ j2p_enum_info <- function(stmts) {
         dep_vars <- union(dep_vars, s$name)
       }
     } else if (s$role == "obs") {
-      av <- unique(unlist(lapply(s$args, all.vars)))
+      av <- unique(c(unlist(lapply(s$args, all.vars)),
+                     if (!is.null(s$mixture)) c(all.vars(s$mixture$weight), unlist(lapply(s$mixture$comps, all.vars)))))
       if (any(av %in% dep_vars)) obs_idx <- c(obs_idx, k)
     } else {
       av <- unique(unlist(lapply(s$args, all.vars)))
       if (any(av %in% dep_vars)) {
-        j2p_stop("`", s$name, "` depends on enumerated latent `", z_nm, "`, which is not supported yet")
+        j2p_stop("`", s$name, "` depends on enumerated latent, which is not supported yet")
       }
     }
   }
-  list(enum_idx = ei, enum_s = es, z_nm = z_nm, det_idx = det_idx, obs_idx = obs_idx)
+  list(mode = "grid", enum_idx = eidx, enum_ss = stmts[eidx], enum_s = stmts[[eidx[1L]]],
+       z_nms = z_nms, z_nm = z_nms[1L], det_idx = det_idx, obs_idx = obs_idx)
+}
+
+# markov() AST 代換：z[u, t]（2D 面板 LTA）、z[t]（1D HMM）、或裸 z（1D HMM 且 N_obs == T）
+j2p_markov_subst <- function(e, z_nm, c_sym, ut_env, is_panel) {
+  if (is.name(e)) {
+    if (identical(as.character(e), z_nm)) {
+      if (is_panel) j2p_stop("2D markov `", z_nm, "` must be indexed as `", z_nm, "[unit, time]`")
+      return(as.name(c_sym))
+    }
+    return(e)
+  }
+  if (!is.call(e)) return(e)
+  if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && identical(as.character(e[[2]]), z_nm)) {
+    if (is_panel) {
+      if (length(e) != 4L) j2p_stop("2D markov `", z_nm, "` must be indexed as `", z_nm, "[unit, time]`")
+      u <- e[[3]]; t <- e[[4]]
+      if (is.null(ut_env$u_expr)) ut_env$u_expr <- u
+      else if (!identical(deparse1(ut_env$u_expr), deparse1(u))) {
+        j2p_stop("markov `", z_nm, "` indexed by multiple different units")
+      }
+      if (is.null(ut_env$t_expr)) ut_env$t_expr <- t
+      else if (!identical(deparse1(ut_env$t_expr), deparse1(t))) {
+        j2p_stop("markov `", z_nm, "` indexed by multiple different time variables")
+      }
+      return(as.name(c_sym))
+    } else {
+      if (length(e) != 3L) j2p_stop("1D markov `", z_nm, "` must be indexed as `", z_nm, "[time]`")
+      t <- e[[3]]
+      if (is.null(ut_env$t_expr)) ut_env$t_expr <- t
+      else if (!identical(deparse1(ut_env$t_expr), deparse1(t))) {
+        j2p_stop("markov `", z_nm, "` indexed by multiple different time variables")
+      }
+      return(as.name(c_sym))
+    }
+  }
+  as.call(lapply(as.list(e), j2p_markov_subst, z_nm = z_nm, c_sym = c_sym, ut_env = ut_env, is_panel = is_panel))
+}
+
+# ---- 6. mixture() 成分表達式（lpdf_<d>(obs, ...) 與 + 組合）轉譯 ----
+j2p_mix_comp <- function(e, ctx, stan_decls = NULL, N_nm = NULL, idx_i = "mix_i", tag = "c1") {
+  tgt <- ctx$target
+  if (is.call(e) && identical(e[[1]], as.name("+")) && length(e) == 3L) {
+    a <- j2p_mix_comp(e[[2]], ctx, stan_decls, N_nm, idx_i, paste0(tag, "a"))
+    b <- j2p_mix_comp(e[[3]], ctx, stan_decls, N_nm, idx_i, paste0(tag, "b"))
+    return(sprintf("(%s + %s)", a, b))
+  }
+  if (!is.call(e) || !is.name(e[[1]])) {
+    j2p_stop("unsupported mixture() component expression: `", deparse1(e), "`")
+  }
+  fn <- as.character(e[[1]])
+  if (!startsWith(fn, "lpdf_")) j2p_stop("unexpected call `", fn, "` in mixture() component")
+  d_nm <- sub("^lpdf_", "", fn)
+  obs_e <- e[[2]]
+  obs_nm <- as.character(obs_e)
+  if (!is.null(ctx$data[[obs_nm]]) && anyNA(ctx$data[[obs_nm]])) {
+    j2p_stop("mixture() observed variable `", obs_nm, "` contains NA; drop missing rows before exporting")
+  }
+  a_raw <- as.list(e)[-(1:2)]
+  disc_d <- c("dbern", "dbern_logit", "dbern_probit", "dbin", "dpois", "dpois_log", "dnegbin")
+  if (tgt == "stan") {
+    if (d_nm %in% disc_d) ctx$stan_int <- union(ctx$stan_int, obs_nm)
+    else ctx$stan_real <- union(ctx$stan_real, obs_nm)
+    bind_s <- function(anm, expr_a) {
+      r <- j2p_expr(expr_a, ctx)
+      if (length(r$shape$dims) > 0L) {
+        vn <- sprintf("mix_%s_%s_%s", tag, obs_nm, anm)
+        stan_decls$lines <- c(stan_decls$lines, sprintf("  vector[%s] %s = %s;", N_nm, vn, r$code))
+        sprintf("%s[%s]", vn, idx_i)
+      } else {
+        r$code
+      }
+    }
+    yi <- sprintf("%s[%s]", obs_nm, idx_i)
+    return(switch(d_nm,
+      dnorm = sprintf("normal_lpdf(%s | %s, %s)", yi, bind_s("mu", a_raw$mean), bind_s("sd", a_raw$sd)),
+      dlnorm = sprintf("lognormal_lpdf(%s | %s, %s)", yi, bind_s("ml", a_raw$meanlog), bind_s("sl", a_raw$sdlog)),
+      dt = sprintf("student_t_lpdf(%s | %s, %s, %s)", yi, bind_s("df", a_raw$df), bind_s("mu", a_raw$mu), bind_s("sd", a_raw$sigma)),
+      dexp = sprintf("exponential_lpdf(%s | %s)", yi, bind_s("rt", a_raw$rate)),
+      dgamma = sprintf("gamma_lpdf(%s | %s, 1.0 / (%s))", yi, bind_s("sh", a_raw$shape), bind_s("sc", a_raw$scale)),
+      dbeta = sprintf("beta_lpdf(%s | %s, %s)", yi, bind_s("s1", a_raw$shape1), bind_s("s2", a_raw$shape2)),
+      dunif = sprintf("uniform_lpdf(%s | %s, %s)", yi, bind_s("lo", a_raw$min), bind_s("hi", a_raw$max)),
+      dweib = sprintf("weibull_lpdf(%s | %s, %s)", yi, bind_s("sh", a_raw$shape), bind_s("sc", a_raw$scale)),
+      dlogis = sprintf("logistic_lpdf(%s | %s, %s)", yi, bind_s("lc", a_raw$location), bind_s("sc", a_raw$scale)),
+      dbern = sprintf("bernoulli_lpmf(%s | %s)", yi, bind_s("p", a_raw$prob)),
+      dbern_logit = sprintf("bernoulli_logit_lpmf(%s | %s)", yi, bind_s("et", a_raw$eta)),
+      dbern_probit = sprintf("bernoulli_lpmf(%s | Phi(%s))", yi, bind_s("et", a_raw$eta)),
+      dbin = sprintf("binomial_lpmf(%s | %s, %s)", yi, sub("^to_vector\\((.*)\\)$", "\\1", j2p_expr(a_raw$size, ctx)$code), bind_s("p", a_raw$prob)),
+      dpois = sprintf("poisson_lpmf(%s | %s)", yi, bind_s("lm", a_raw$lambda)),
+      dpois_log = sprintf("poisson_log_lpmf(%s | %s)", yi, bind_s("ll", a_raw$log_lambda)),
+      j2p_stop("Stan mixture(): component distribution `", d_nm, "` is not supported yet")
+    ))
+  } else {
+    ep <- function(expr_a) j2p_expr(expr_a, ctx)$code
+    oy <- sprintf("data_%s", obs_nm)
+    dist_c <- switch(d_nm,
+      dnorm = sprintf("pm.Normal.dist(mu=%s, sigma=%s)", ep(a_raw$mean), ep(a_raw$sd)),
+      dlnorm = sprintf("pm.LogNormal.dist(mu=%s, sigma=%s)", ep(a_raw$meanlog), ep(a_raw$sdlog)),
+      dt = sprintf("pm.StudentT.dist(nu=%s, mu=%s, sigma=%s)", ep(a_raw$df), ep(a_raw$mu), ep(a_raw$sigma)),
+      dexp = sprintf("pm.Exponential.dist(lam=%s)", ep(a_raw$rate)),
+      dgamma = sprintf("pm.Gamma.dist(alpha=%s, beta=1.0 / (%s))", ep(a_raw$shape), ep(a_raw$scale)),
+      dbeta = sprintf("pm.Beta.dist(alpha=%s, beta=%s)", ep(a_raw$shape1), ep(a_raw$shape2)),
+      dunif = sprintf("pm.Uniform.dist(lower=%s, upper=%s)", ep(a_raw$min), ep(a_raw$max)),
+      dweib = sprintf("pm.Weibull.dist(alpha=%s, beta=%s)", ep(a_raw$shape), ep(a_raw$scale)),
+      dlogis = sprintf("pm.Logistic.dist(mu=%s, s=%s)", ep(a_raw$location), ep(a_raw$scale)),
+      dbern = sprintf("pm.Bernoulli.dist(p=%s)", ep(a_raw$prob)),
+      dbern_logit = sprintf("pm.Bernoulli.dist(logit_p=%s)", ep(a_raw$eta)),
+      dbern_probit = sprintf("pm.Bernoulli.dist(p=pm.math.invprobit(%s))", ep(a_raw$eta)),
+      dbin = sprintf("pm.Binomial.dist(n=%s, p=%s)", ep(a_raw$size), ep(a_raw$prob)),
+      dpois = sprintf("pm.Poisson.dist(mu=%s)", ep(a_raw$lambda)),
+      dpois_log = sprintf("pm.Poisson.dist(mu=pm.math.exp(%s))", ep(a_raw$log_lambda)),
+      j2p_stop("PyMC mixture(): component distribution `", d_nm, "` is not supported yet")
+    )
+    return(sprintf("pm.logp(%s, %s)", dist_c, oy))
+  }
 }
 
 # 把運算式裡的 z[u]、z[u, ] 或 z 代換為狀態符號 c_sym 或狀態列 state_row_sym，並記錄單位索引 u

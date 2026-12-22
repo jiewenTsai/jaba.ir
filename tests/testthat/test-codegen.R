@@ -15,34 +15,62 @@ test_that("syntax without a full-Bayes translation stops with a message", {
     b ~ normal(0, 1) |> cut()
     y ~ bernoulli(logit = a + b, observed = TRUE)
   })
-  expect_error(st(m_cut), "`\\|> cut\\(\\)` on `b` is not supported")
-  expect_error(py(m_cut), "`\\|> cut\\(\\)` on `b` is not supported")
+  expect_error(st(m_cut), "`\\|> cut\\(\\)` on `b` is a two-step cut-posterior estimator")
+  expect_error(py(m_cut), "`\\|> cut\\(\\)` on `b` is a two-step cut-posterior estimator")
+  # markov() 一定要配 |> enumerate()，Stan／PyMC 才能把它加總掉
   expect_error(st(jaba_model({
-    a ~ normal(0, 1, dim = J) |> tie(c(1, 1, 2))
-    y ~ bernoulli(logit = a[item], observed = TRUE)
-  })), "`\\|> tie\\(\\)` on `a` is not supported")
-  # mixture() 剖析後是 loglik 加 s$mixture；原型漏掉它，報「cannot translate NULL」
-  expect_error(st(jaba_model({
-    w ~ beta(1, 1)
-    m1 ~ normal(0, 1)
-    m2 ~ normal(0, 1)
-    x ~ mixture(w, normal(m1, 1), normal(m2, 1), observed = TRUE)
-  }), list(x = rnorm(10))), "mixture\\(\\) is not supported")
-  expect_error(st(jaba_model({
-    S ~ wishart(nu = 4, Sigma = I2)
-    x ~ multi_normal(zero, prec = S, observed = TRUE)
-  }), list(x = matrix(rnorm(20), 10), I2 = diag(2), zero = c(0, 0))), "wishart\\(\\)` is not supported")
-  expect_error(st(jaba_model({
-    p ~ beta(1, 1)
-    z1 ~ bernoulli(p, dim = N) |> enumerate()
-    z2 ~ bernoulli(p, dim = N) |> enumerate()
-    y ~ bernoulli(logit = z1[person] + z2[person], observed = TRUE)
-  })), "multiple `\\|> enumerate\\(\\)` variables")
+    z ~ markov(init = p0, trans = P, dim = c(N, 3))
+    y ~ bernoulli(logit = z[person, 1], observed = TRUE)
+  }), c(dat, list(p0 = c(0.5, 0.5), P = diag(2)))), "requires `\\|> enumerate\\(\\)`")
   expect_error(st(jaba_model({
     p ~ beta(1, 1)
     al ~ bernoulli(p, dim = c(N, 7)) |> enumerate()
     y ~ bernoulli(logit = al[person, 1], observed = TRUE)
   })), "K = 7 \\(> 6")
+})
+
+test_that("syntax added in the 2026-12-21 prototype update translates in both languages", {
+  dat <- small_irt()
+  both <- function(m, d = dat) {
+    st <- jaba_to_stan(m, d); py <- jaba_to_pymc(m, d)
+    expect_true(nzchar(st$code) && nzchar(py$code))
+    expect_false(any(vapply(st$data, anyNA, logical(1))))
+    expect_false(any(vapply(py$data, anyNA, logical(1))))
+    invisible(list(st = st, py = py))
+  }
+  r <- both(jaba_model({
+    a ~ normal(0, 1, dim = J) |> tie(c(1, 1, 2))
+    y ~ bernoulli(logit = a[item], observed = TRUE)
+  }))
+  expect_match(r$st$code, "a_free", fixed = TRUE)
+  both(jaba_model({
+    w ~ beta(1, 1)
+    m1 ~ normal(0, 1)
+    m2 ~ normal(0, 1)
+    x ~ mixture(w, normal(m1, 1), normal(m2, 1), observed = TRUE)
+  }), list(x = rnorm(10)))
+  r <- both(jaba_model({
+    S ~ wishart(4, I2)
+    eta ~ multi_normal(zero, cov = S, dim = N) |> laplace()
+    y ~ normal(eta[person, 1], 1, observed = TRUE)
+  }), c(dat, list(I2 = diag(2), zero = c(0, 0))))
+  expect_match(r$st$code, "wishart(", fixed = TRUE)
+  both(jaba_model({
+    w1 ~ dirichlet(rep(1, 2))
+    w2 ~ dirichlet(rep(1, 2))
+    a1 ~ normal(0, 2, dim = 2)
+    a2 ~ normal(0, 2, dim = 2)
+    c1 ~ categorical(w1, dim = N) |> enumerate()
+    c2 ~ categorical(w2, dim = N) |> enumerate()
+    y ~ bernoulli(logit = a1[c1[person]] + a2[c2[person]], observed = TRUE)
+  }))
+  # 1D bernoulli 的 enumerate 要寫成 dim = c(N, K)；兩個一起用時原型報的是 NA 比較錯誤，這裡要是清楚的訊息
+  expect_error(jaba_to_stan(jaba_model({
+    p ~ beta(1, 1)
+    z1 ~ bernoulli(p, dim = N) |> enumerate()
+    z2 ~ bernoulli(p, dim = N) |> enumerate()
+    y ~ bernoulli(logit = z1[person] + z2[person], observed = TRUE)
+  }), dat), "expects 2D dim")
 })
 
 test_that("a small model translates: supports, non-centering, keywords, abs, powers, 0-based indices", {
