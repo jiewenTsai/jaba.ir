@@ -6,7 +6,7 @@
 \title{Draw the graph of a model: DAG, moral graph or inference plan}
 \description{
 Turn a compiled model into a node table and an edge table, and write them as Mermaid text, Graphviz DOT text
-or a base R plot. \pkg{jaba}, \pkg{jaba.torch}, \pkg{jaba.cond} and \pkg{jaba.code} draw their own graphs through
+or a base R plot. \pkg{jaba.rtmb}, \pkg{jaba.torch}, \pkg{jaba} and \pkg{jaba.code} draw their own graphs through
 these functions.
 }
 \usage{

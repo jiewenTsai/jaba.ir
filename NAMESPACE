@@ -1,4 +1,4 @@
-# jaba.ir 0.3.0：只匯出 jaba（RTMB）與 jaba.torch 用到的函數（2026-12-21，原本 121 個）
+# jaba.ir 0.3.0：只匯出 jaba.rtmb（RTMB，當時叫 jaba）與 jaba.torch 用到的函數（2026-12-21，原本 121 個）
 # jaba 的 NAMESPACE 是 import(jaba.ir, except = c(jaba))，它的 R/ 與 tests/ 不加前綴用到的名稱都要留
 
 export("%||%")

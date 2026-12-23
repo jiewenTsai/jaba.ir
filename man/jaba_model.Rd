@@ -5,7 +5,7 @@
 \alias{dsl_set_inference}
 \title{Embedded Model DSL for jaba and jaba.torch}
 \description{
-Declarative PyMC/Stan-style embedded psychometric DSL shared by \pkg{jaba} (RTMB) and \pkg{jaba.torch} (R torch).
+Declarative PyMC/Stan-style embedded psychometric DSL shared by \pkg{jaba.rtmb} (RTMB) and \pkg{jaba.torch} (R torch).
 }
 \usage{
 jaba_model(expr)

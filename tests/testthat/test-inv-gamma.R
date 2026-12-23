@@ -21,8 +21,8 @@ test_that("inv_gamma() takes dim = and named arguments like gamma()", {
 })
 
 test_that("the IR row density of inv_gamma() equals Stan's inv_gamma density", {
-  skip_if_not_installed("jaba")
-  ns <- asNamespace("jaba")
+  skip_if_not_installed("jaba.rtmb")
+  ns <- asNamespace("jaba.rtmb")
   skip_if(is.null(get0("vec_dist", ns)$dinvgamma), "jaba has no dinvgamma density")
   m <- jaba_model({
     s2 ~ inv_gamma(3, 2)

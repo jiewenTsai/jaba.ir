@@ -1,13 +1,16 @@
 # jaba.ir 0.6.0 (development)
 
+- Two packages that use jaba.ir are renamed: the RTMB engine jaba is now jaba.rtmb, and jaba.cond is now jaba.
+  jaba.ir looks for the density and function tables of the RTMB engine in the namespace `jaba.rtmb`.
+
 * Drawing: `ir_graph_data()`, `ir_mermaid()`, `ir_dot()` and `ir_plot()` turn a compiled model into a node and an
   edge table and write them as Mermaid text, Graphviz DOT text or a base R plot. Views: `"dag"`, `"moral"` (the DAG
   plus the edges between unknown variables that meet in one declaration) and `"plan"` (the DAG labelled and coloured
   by how each variable is handled). The base plot orders the nodes of a layer to reduce crossings. Another package
-  can pass graph data of its own, with its own roles, colours, shapes and edge labels; jaba.cond and jaba.code do.
+  can pass graph data of its own, with its own roles, colours, shapes and edge labels; jaba and jaba.code do.
 * The graph plan no longer carries the IR. It keeps the declaration order and the dimensions of the variables
   (`decl_order`, `var_dims`), which is all the drawing reads. Carrying the IR kept the whole of it alive in every
-  compiled model: a jaba.cond model with 600 000 response rows went from 19 MB to 115 MB.
+  compiled model: a jaba model with 600 000 response rows went from 19 MB to 115 MB.
 * `|> variational()` is another name for `|> vi()`; both are stored as the rule `"vi"`.
 * `ir_graph_plan()` also returns `cse`, a table of shared subexpressions (`ir_cse()`), and its elimination tree
   recognises `bifactor_multi` and `nested_tree` (`ir_detect_bifactor_multi()`, `ir_detect_nested_tree()`). These are

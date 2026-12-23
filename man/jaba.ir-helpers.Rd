@@ -36,6 +36,6 @@
 \alias{value_tr}
 \title{Low-Level DSL, Graph IR, Layer, and AST Lowering Helpers}
 \description{
-Exported Layer 1 compiler helpers consumed by downstream compute backends (\pkg{jaba} and \pkg{jaba.torch}).
+Exported Layer 1 compiler helpers consumed by downstream compute backends (\pkg{jaba.rtmb} and \pkg{jaba.torch}).
 }
 \keyword{internal}

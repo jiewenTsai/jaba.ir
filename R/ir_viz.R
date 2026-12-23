@@ -1,5 +1,5 @@
 # 統一計算圖／因子圖視覺化：Mermaid、Graphviz DOT 與零外部依賴 base R 繪圖
-# 一次服務 jaba、jaba.torch、jaba.cond、jaba.code 四個前端。
+# 一次服務 jaba、jaba.torch、jaba、jaba.code 四個前端。
 
 ir_extract_ir_plan <- function(x) {
   rules_of <- function(lv) {
@@ -22,13 +22,13 @@ ir_extract_ir_plan <- function(x) {
     if (!is.null(x$meta$ir)) return(ir_graph_plan(x$meta$ir))
     if (!is.null(x$ir)) return(ir_graph_plan(x$ir, rules = rules_of(x$layers)))
   }
-  stop("jaba.ir: expected a jaba_ir, jaba_ir_graph_plan, or a compiled jaba/jaba.torch/jaba.cond model", call. = FALSE)
+  stop("jaba.ir: expected a jaba_ir, jaba_ir_graph_plan, or a compiled jaba/jaba.torch/jaba model", call. = FALSE)
 }
 
 #' Extract structured node and edge tables for visualizing an IR graph
 #'
 #' @param x A `jaba_ir`, `jaba_ir_graph_plan`, or a compiled model from
-#'   `jaba`, `jaba.torch`, or `jaba.cond`.
+#'   `jaba`, `jaba.torch`, or `jaba`.
 #' @param view One of `"plan"` (DAG colored by inference layer, default),
 #'   `"dag"` (raw stochastic/deterministic/observed dependency DAG), or
 #'   `"moral"` (adds dashed moral-graph edges between co-occurring parents).

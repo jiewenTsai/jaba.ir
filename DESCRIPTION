@@ -4,8 +4,8 @@ Version: 0.6.0
 Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
 Description: Provides the embedded model DSL frontend, graph-level intermediate
     representation (IR), declaration-level static graph planning, and
-    layer/transform planning shared by the RTMB ('jaba'), R torch
-    ('jaba.torch'), and conditional inference ('jaba.cond') backends, and
+    layer/transform planning shared by the RTMB ('jaba.rtmb'), R torch
+    ('jaba.torch'), and conditional inference ('jaba') backends, and
     translates a model to Stan and PyMC code.
 Depends:
     R (>= 4.4.0)

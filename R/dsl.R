@@ -694,7 +694,7 @@ dsl_match <- function(rhs) {
 
 # 內建的分配加上使用者登記的。登記的方式是 options(jaba.ir.custom_dists = list(名稱 = 引數名稱的向量))，
 # 只收每列一個數、引數都是純量的分配，翻成 IR 的 d_<名稱>(引數 = ...)。
-# 密度不在 jaba.ir 裡：後端要認得 d_<名稱>（jaba.cond 用 cond_distribution() 登記）
+# 密度不在 jaba.ir 裡：後端要認得 d_<名稱>（jaba 用 cond_distribution() 登記）
 dsl_dist_table <- function() {
   custom <- getOption("jaba.ir.custom_dists", list())
   if (length(custom) == 0L) return(dsl_dists)

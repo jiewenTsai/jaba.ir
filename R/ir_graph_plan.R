@@ -1,5 +1,5 @@
 # 宣告級別靜態計算圖計畫 ir_graph_plan() 與符號表達式特徵（零 jitter_values 數值猜測、百萬列 O(#decls)）
-# 一次服務 jaba、jaba.torch、jaba.cond 三個前端。
+# 一次服務 jaba、jaba.torch、jaba 三個前端。
 
 # ---- 1. 符號 AST 化簡與決定性節點展開（不改寫原始 ir$decls） ----
 
@@ -535,7 +535,7 @@ ir_decl_single_elem_map <- function(ir, k, v, expanded_args = NULL) {
 
 # ---- 4. 靜態稀疏型樣 ir_sparsity_pattern() ----
 
-# 計算變數級別（或區塊／元素級別）靜態共現鄰接矩陣（供 lumos::colour_make 與 jaba.cond::marginal_pattern 共用）
+# 計算變數級別（或區塊／元素級別）靜態共現鄰接矩陣（供 lumos::colour_make 與 jaba::marginal_pattern 共用）
 ir_sparsity_pattern <- function(ir, vars = NULL, active_decls = NULL) {
   if (is.null(vars)) vars <- ir_unknown_vars(ir)
   p <- length(vars)
@@ -698,7 +698,7 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
   cse <- ir_cse(ir, templates = dt$templates, decl_scope = decl_scope)
 
   structure(list(
-    # 畫圖用的小表（宣告順序、每個變數的維度）。不夾帶整份 IR：jaba.cond 會把 IR 瘦身，夾帶會讓瘦身失效
+    # 畫圖用的小表（宣告順序、每個變數的維度）。不夾帶整份 IR：jaba 會把 IR 瘦身，夾帶會讓瘦身失效
     decl_order = ir$order,
     var_dims = lapply(ir$vars, `[[`, "dims"),
     est_vars = est_vars,

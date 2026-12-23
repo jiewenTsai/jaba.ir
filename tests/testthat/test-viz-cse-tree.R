@@ -126,7 +126,7 @@ test_that("the graph plan draws without the IR and does not carry it", {
   tr <- dsl_translate(m, dat)
   ir <- ir_compile(tr$code, dat)
   gp <- ir_graph_plan(ir, rules = tr$rules)
-  # 計畫只帶畫圖用的小表：jaba.cond 把 IR 瘦身以後，計畫不能讓整份 IR 留在記憶體裡
+  # 計畫只帶畫圖用的小表：jaba 把 IR 瘦身以後，計畫不能讓整份 IR 留在記憶體裡
   expect_null(gp$ir)
   expect_identical(gp$decl_order, ir$order)
   expect_identical(gp$var_dims$theta, ir$vars$theta$dims)
