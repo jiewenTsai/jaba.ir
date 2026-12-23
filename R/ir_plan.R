@@ -146,7 +146,131 @@ ir_auto_layers <- function(ir, data_names = names(ir$inputs), latent = character
         n_dat <- length(ir_data_dependents(ir, v))
         n_dat / max(n_el, 1L)
       }, numeric(1))
-      for (v in cont[order(info)]) {
+      # 對稱交叉平手決勝（cvi_onepage 第 4.5 節）：當多個候選變數的每元素觀測數 info 相同時，
+      # 比較消去哪一側後剩餘潛在變數道德圖的符號 Cholesky 非零數與邊數較少。
+      info_key <- round(info, 9)
+      tie_chol <- rep(0, length(cont))
+      tie_edges <- rep(0, length(cont))
+      if (length(cont) >= 2L && any(duplicated(info_key))) {
+        dup_keys <- unique(info_key[duplicated(info_key)])
+        child_down <- NULL
+        elim_moral_cost <- function(v_elim, v_rest) {
+          if (length(v_rest) == 0L || unit_dim(v_elim) > 2L) return(c(Inf, Inf))
+          ul <- ul_of(v_elim)
+          n_rows <- ir_n_rows(ir)
+          row_unit <- rep(NA_integer_, n_rows)
+          iv <- as.integer(idx[[v_elim]])
+          u_map <- rep(NA_integer_, length(ir$values[[v_elim]]))
+          if (length(iv) > 0L) u_map[iv] <- ul$elem_unit[seq_along(iv)]
+          lrows <- ir_var_rows(ir, v_elim)
+          for (r in lrows) {
+            u_r <- unique(stats::na.omit(u_map[ir_row_elems(ir, r)]))
+            if (length(u_r) >= 1L) row_unit[r] <- u_r[1L]
+          }
+          if (is.null(child_down)) child_down <<- ir_adjacency(ir, "down")
+          fr <- lrows[!is.na(row_unit[lrows])]
+          while (length(fr) > 0L) {
+            to <- unlist(child_down[fr], use.names = FALSE)
+            from <- rep(fr, lengths(child_down[fr]))
+            nw <- is.na(row_unit[to])
+            if (any(nw)) {
+              row_unit[to[nw]] <- row_unit[from[nw]]
+              fr <- unique(to[nw])
+            } else {
+              fr <- integer(0)
+            }
+          }
+          lens_r <- vapply(v_rest, \(v) length(ir$values[[v]]), integer(1))
+          q_rest <- sum(lens_r)
+          if (q_rest < 2L) return(c(as.numeric(q_rest), 0))
+          off_r <- stats::setNames(c(0L, cumsum(lens_r)[-length(lens_r)]), v_rest)
+          sel <- ir$reads$var %in% v_rest
+          if (!any(sel)) return(c(as.numeric(q_rest), 0))
+          rr <- as.integer(ir$reads$row[sel])
+          pp <- as.integer(unname(off_r[ir$reads$var[sel]]) + as.integer(ir$reads$elem[sel]))
+          # 經由決定性中介列傳播至隨機觀測列
+          if (any(!ir$row_stoch[rr])) {
+            seen_k <- (as.numeric(rr) - 1) * q_rest + pp
+            di <- which(!ir$row_stoch[rr])
+            cr <- rr[di]; cp <- pp[di]
+            for (st in seq_len(length(ir$decls) + 5L)) {
+              if (length(cr) == 0L) break
+              ks <- child_down[cr]; ln <- lengths(ks)
+              if (!any(ln > 0L)) break
+              nr <- unlist(ks, use.names = FALSE); np <- rep(cp, ln)
+              nk <- (as.numeric(nr) - 1) * q_rest + np
+              is_nw <- !duplicated(nk) & !(nk %in% seen_k)
+              if (!any(is_nw)) break
+              nr <- nr[is_nw]; np <- np[is_nw]
+              seen_k <- c(seen_k, nk[is_nw])
+              rr <- c(rr, nr); pp <- c(pp, np)
+              dn <- !ir$row_stoch[nr]
+              cr <- nr[dn]; cp <- np[dn]
+            }
+          }
+          ok <- ir$row_stoch[rr] & !is.na(row_unit[rr])
+          if (!any(ok)) return(c(as.numeric(q_rest), 0))
+          ug <- row_unit[rr[ok]]
+          up <- pp[ok]
+          ord <- order(ug, up)
+          ug <- ug[ord]; up <- up[ord]
+          if (length(ug) > 1L) {
+            dup <- c(FALSE, (ug[-1L] == ug[-length(ug)]) & (up[-1L] == up[-length(up)]))
+            if (any(dup)) { ug <- ug[!dup]; up <- up[!dup] }
+          }
+          rl <- rle(ug); ln <- rl$lengths
+          if (all(ln <= 1L)) return(c(as.numeric(q_rest), 0))
+          ends <- cumsum(ln); starts <- ends - ln + 1L
+          ii_l <- list(); jj_l <- list()
+          is2 <- which(ln == 2L)
+          if (length(is2) > 0L) {
+            s2 <- starts[is2]; ii_l[[1L]] <- up[s2]; jj_l[[1L]] <- up[s2 + 1L]
+          }
+          is3 <- which(ln >= 3L)
+          if (length(is3) > 0L) {
+            seen_s <- new.env(parent = emptyenv())
+            n_acc <- if (length(ii_l)) length(ii_l[[1L]]) else 0L
+            for (gi in is3) {
+              sub_p <- up[starts[gi]:ends[gi]]
+              sig <- paste(sub_p, collapse = ",")
+              if (exists(sig, envir = seen_s, inherits = FALSE)) next
+              assign(sig, TRUE, envir = seen_s)
+              k <- length(sub_p)
+              n_acc <- n_acc + k * (k - 1L) / 2L
+              if (n_acc > 200000L) return(c(as.numeric(q_rest) * (q_rest + 1) / 2, as.numeric(q_rest) * (q_rest - 1) / 2))
+              ii_l[[length(ii_l) + 1L]] <- rep(sub_p[-k], times = seq.int(k - 1L, 1L, by = -1L))
+              jj_l[[length(jj_l) + 1L]] <- unlist(lapply(seq.int(2L, k), \(t) sub_p[t:k]), use.names = FALSE)
+            }
+          }
+          ii <- unlist(ii_l, use.names = FALSE); jj <- unlist(jj_l, use.names = FALSE)
+          if (length(ii) > 1L) {
+            pk <- (as.numeric(ii) - 1) * q_rest + jj
+            kp <- !duplicated(pk); ii <- ii[kp]; jj <- jj[kp]
+          }
+          n_edges <- length(ii)
+          chol_nnz <- as.numeric(q_rest + n_edges)
+          if (n_edges > 0L && q_rest <= 1000L && n_edges <= 50000L && requireNamespace("Matrix", quietly = TRUE)) {
+            deg <- tabulate(c(ii, jj), nbins = q_rest)
+            A <- Matrix::sparseMatrix(
+              i = c(seq_len(q_rest), ii), j = c(seq_len(q_rest), jj),
+              x = c(as.numeric(deg) + 2, rep(-1, n_edges)),
+              dims = c(q_rest, q_rest), symmetric = TRUE
+            )
+            ch <- tryCatch(Matrix::Cholesky(A, perm = TRUE, LDL = FALSE), error = \(e) NULL)
+            if (!is.null(ch)) chol_nnz <- as.numeric(length(Matrix::expand1(ch, "L")@i))
+          }
+          c(chol_nnz, as.numeric(n_edges))
+        }
+        for (dk in dup_keys) {
+          c_idx <- which(info_key == dk)
+          for (ci in c_idx) {
+            cost <- elim_moral_cost(cont[ci], setdiff(cont, cont[ci]))
+            tie_chol[ci] <- cost[1L]
+            tie_edges[ci] <- cost[2L]
+          }
+        }
+      }
+      for (v in cont[order(info_key, tie_chol, tie_edges)]) {
         if (unit_dim(c(sr, v)) <= 2L) sr <- c(sr, v) else random <- c(random, v)
       }
       per_unit <- function(vars, s) {

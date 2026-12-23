@@ -650,8 +650,11 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
   enum_vars <- est_vars[rule_of %in% c("enumerate", "sum", "marginalize")]
   lap_vars <- est_vars[rule_of %in% c("laplace", "random")]
   vi_vars <- est_vars[rule_of == "vi"]
-  unit_latents <- unique(c(quad_vars, enum_vars, vi_vars))
-  outer_params <- setdiff(est_vars, c(unit_latents, lap_vars))
+  psi_vi_vars <- if (!is.null(ir$layer$vars$random)) intersect(vi_vars, ir$layer$vars$random) else character()
+  unit_vi_vars <- setdiff(vi_vars, psi_vi_vars)
+  psi_vars <- unique(c(lap_vars, psi_vi_vars))
+  unit_latents <- unique(c(quad_vars, enum_vars, unit_vi_vars))
+  outer_params <- setdiff(est_vars, c(unit_latents, psi_vars))
 
   # 3. 每個宣告的作用域（outer / psi / unit）與在 prior = "map" / "ml" 下的啟用集合
   stoch_ks <- which(vapply(ir$decls, \(d) identical(d$type, "stoch"), logical(1)))
@@ -660,7 +663,7 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
     involved <- union(intersect(ir$decls[[k]]$target, est_vars), decl_info[[k]]$est_reads)
     decl_scope[k] <- if (any(involved %in% unit_latents)) {
       "unit"
-    } else if (any(involved %in% lap_vars)) {
+    } else if (any(involved %in% psi_vars)) {
       "psi"
     } else {
       "outer"
@@ -686,7 +689,7 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
   for (v in est_vars) var_readers[[v]] <- stoch_ks[var_readers[[v]]]
 
   # 5. 單位潛在變數消去樹（none / independent_1d / mvnormal / discrete_1d / discrete_joint / markov / bifactor / product）
-  elim_tree <- ir_build_elim_tree(ir, quad_vars, enum_vars, vi_vars, est_vars, dt$templates)
+  elim_tree <- ir_build_elim_tree(ir, quad_vars, enum_vars, unit_vi_vars, est_vars, dt$templates)
 
   # 6. 外層參數的靜態變數級稀疏型樣
   nz_pattern <- ir_sparsity_pattern(ir, vars = outer_params, active_decls = active_decls)
