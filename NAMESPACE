@@ -1,7 +1,6 @@
 # jaba.ir 0.3.0：只匯出 jaba.rtmb（RTMB，當時叫 jaba）與 jaba.torch 用到的函數（2026-12-21，原本 121 個）
 # jaba 的 NAMESPACE 是 import(jaba.ir, except = c(jaba))，它的 R/ 與 tests/ 不加前綴用到的名稱都要留
 
-export("%||%")
 export(bugs_ir)
 export(dsl_dist_table)
 export(dsl_dists)
@@ -80,6 +79,7 @@ export(ir_unknown_vars)
 export(ir_var_support)
 export(ir_var_transform)
 
+S3method(print,jaba_dsl)
 S3method(plot,jaba_ir)
 S3method(plot,jaba_ir_graph_plan)
 

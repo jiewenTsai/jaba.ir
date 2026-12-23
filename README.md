@@ -2,11 +2,13 @@
 
 **Layer 1 DSL frontend and intermediate representation (IR) for the jaba packages (`jaba.rtmb`, `jaba.torch`, `jaba` and `jaba.code`).**
 
+Status: under development. The interface may still change, the package is not on CRAN, and there is no paper describing it yet.
+
 `jaba.ir` cleanly separates two compiler layers:
 - **`jaba` DSL (Frontend)**: A PyMC/Stan-style vectorized R model language (`jaba_model()`, `dsl_set_inference()`, `dsl_translate()`) built around *"one obvious way, fail fast"*.
 - **`jaba` IR (Middle-end)**: A backend-agnostic graph intermediate representation (`ir_compile()`, `ir_layer()`, `transform_plan()`, `ir_validate()`) shared across `jaba.rtmb` (`RTMB` + `anvl`), [`jaba.torch`](https://github.com/jiewenTsai/jaba.torch) (R `torch`) and `jaba` (Gibbs and ECM in C++).
 
-## Features (DSL v2 / IR `0.2.0`)
+## Features
 
 - **One-Obvious-Way Embedded DSL (`jaba_model()`, `dsl_translate()`)**
   - Arbitrary-order composable pipes (`|> fix()`, `|> tie()`, `|> ordered()`, `|> cut()`, `|> censor()`, `|> quadrature()`, `|> grid()`, `|> laplace()`, `|> enumerate()`, `|> vi()`, `|> latent()`) with fail-fast duplicate and conflict detection.
@@ -26,7 +28,7 @@
   - Declare algorithm-agnostic latent variables with `|> latent()` and assign or switch strategies via `dsl_set_inference(model, ...)` or `dsl_translate(..., inference = list(...))`.
 - **Graph IR, Layer Planning & Static AST Lowering**
   - Topological sorting, SCC checks, unconstrained transforms (`identity`, `log`, `logit`, `simplex`, `ordered`, `pd`). The unused static sparse AST lowering (`ir_lower_*()`) was archived to `jaba.torch-legacy` in 0.2.1.
-  - Zero coupling to `torch` or `RTMB` (imports only `stats` and `utils`; requires R >= 4.4.0).
+  - Does not import `torch` or `RTMB` (imports only `graphics`, `stats` and `utils`; requires R >= 4.4.0). The few functions that evaluate log densities in R read the density and function tables of jaba.rtmb when that package is loaded.
 
 ## Installation
 

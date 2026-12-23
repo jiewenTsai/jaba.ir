@@ -1,5 +1,8 @@
 # jaba.ir 0.6.0 (development)
 
+- `jaba_model()` objects have a `print()` method: the number of statements and the code, in place of the raw list.
+- `%||%` is no longer exported (it is in base R since 4.4.0, which the package requires).
+
 - `dsl_translate()` returns `labels`: for each variable, the labels of each axis, taken from the levels of the
   factor that indexes it or from `coords`. Backends use them to name parameter elements (`a[q01]` instead of
   `a[1]`). An axis indexed by two factors with different levels has no labels.

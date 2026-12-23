@@ -14,7 +14,7 @@
 #
 # 多變量分配（dmnorm、dwish、dinvwish）直接用矩陣當參數（見 ir_standardize_mv()）。
 
-# base R 4.4 才有 %||%；DESCRIPTION 要求 R >= 4.1
+# base R 4.4 起有 %||%。這裡留一份給套件內部用，不匯出（匯出會遮蔽 base 的同名運算子）
 `%||%` <- function(x, y) if (is.null(x)) y else x
 
 # 左邊的連結函數 → 反函數（vec_fun 的名稱）
@@ -723,7 +723,7 @@ ir_row_logdens <- function(ir, g, values = ir$values) {
   x <- values[[d$target]][ir_row_elems(ir, g)]
   vd <- jaba_table("dist")
   if (is.null(vd[[d$dist]])) {
-    stop(sprintf("jaba.ir: the log density of a %s() row needs the jaba package (its density table)", d$dist), call. = FALSE)
+    stop(sprintf("jaba.ir: the log density of a %s() row needs the jaba.rtmb package (its density table)", d$dist), call. = FALSE)
   }
   sum(do.call(vd[[d$dist]], c(list(x), args)))
 }

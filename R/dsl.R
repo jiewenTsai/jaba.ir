@@ -60,6 +60,22 @@ jaba_model <- function(expr) {
   structure(list(expr = substitute(expr), env = parent.frame(), inference = list()), class = "jaba_dsl")
 }
 
+# 印出模型：幾行敘述、原始碼、dsl_set_inference() 改過的積分方法
+#' @export
+print.jaba_dsl <- function(x, ...) {
+  body <- x$expr
+  stmts <- if (is.call(body) && identical(body[[1L]], as.name("{"))) as.list(body)[-1L] else list(body)
+  n_stoch <- sum(vapply(stmts, \(st) is.call(st) && identical(st[[1L]], as.name("~")), logical(1)))
+  cat(sprintf("jaba model: %d statements (%d with `~`, %d deterministic)\n", length(stmts), n_stoch,
+    length(stmts) - n_stoch))
+  for (st in stmts) cat(paste0("  ", deparse(st, width.cutoff = 100L)), sep = "\n")
+  if (length(x$inference) > 0L) {
+    cat("inference set with dsl_set_inference():", paste(names(x$inference), collapse = ", "), "\n")
+  }
+  cat("Not checked against data yet: the engine does that when it is given `data`.\n")
+  invisible(x)
+}
+
 #' Define a jaba model blueprint (deprecated)
 #'
 #' Deprecated alias of [jaba_model()]. Use [jaba_model()] in new code.
