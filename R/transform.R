@@ -4,6 +4,116 @@
 #   backward(th, x, info)：把 θ 換成值寫進 x 的位置，回傳 list(x, jac)，jac 是 log|dx/dθ|
 #   forward(x, info, v)：x 的值 → θ（起始值用）
 # backward 要能吃 AD 值也能吃一般數值：jaba_build() 把它們的環境換成 cenv（有 AD 版的 [<-）
+# 分配的本質支撐域（未截斷前）
+ir_dist_support <- function(dist) {
+  if (is.na(dist) || !nzchar(dist)) return(c(-Inf, Inf))
+  pos_open <- c("dgamma", "dexp", "dlnorm", "dinvgamma", "dweib", "dchisq", "dpar", "dhalfflat", "dpc_sd", "dpc_prec")
+  if (dist %in% pos_open) return(c(0, Inf))
+  if (dist %in% c("dbeta", "dbern", "ddirch")) return(c(0, 1))
+  if (dist %in% c("dpois", "dzipois", "dbin", "dnegbin")) return(c(0, Inf))
+  if (dist %in% c("dcat", "dcatlogit")) return(c(1, Inf))
+  if (startsWith(dist, "d_")) {
+    sup <- getOption("jaba.ir.custom_dists_support", list())[[substring(dist, 3)]]
+    if (is.numeric(sup) && length(sup) == 2L) return(as.numeric(sup))
+  }
+  c(-Inf, Inf)
+}
+
+# 純量／向量的邊界雙射原語（供 jaba.ir、jaba.cond、jaba.torch 共用）
+ir_to_free <- function(x, support) {
+  lo <- support[1L]
+  hi <- support[2L]
+  if (is.finite(lo) && is.finite(hi)) return(stats::qlogis((x - lo) / (hi - lo)))
+  if (is.finite(lo)) return(log(x - lo))
+  if (is.finite(hi)) return(log(hi - x))
+  x
+}
+
+ir_from_free <- function(u, support) {
+  lo <- support[1L]
+  hi <- support[2L]
+  if (is.finite(lo) && is.finite(hi)) return(lo + (hi - lo) * stats::plogis(u))
+  if (is.finite(lo)) return(lo + exp(u))
+  if (is.finite(hi)) return(hi - exp(u))
+  u
+}
+
+ir_log_jacobian <- function(u, support) {
+  lo <- support[1L]
+  hi <- support[2L]
+  if (is.finite(lo) && is.finite(hi)) {
+    return(log(hi - lo) + stats::plogis(u, log.p = TRUE) + stats::plogis(-u, log.p = TRUE))
+  }
+  if (is.finite(lo) || is.finite(hi)) return(u)
+  rep(0, length(u))
+}
+
+# 檢查數值在 IEEE-754 雙精度下是否嚴格落在開支撐域內（未因浮點捨入塌縮到邊界）
+ir_in_open_support <- function(x, support) {
+  is.finite(x) & is.finite(ir_to_free(x, support))
+}
+
+# 在常數環境（ir$inputs + ir_fun_env()）下求值靜態邊界式子；若讀到估計變數或迴圈外未知量回傳 NULL
+ir_eval_static_bound <- function(ir, decl, expr, est_vars = character()) {
+  if (is.null(expr) || (is.symbol(expr) && !nzchar(as.character(expr)))) return(NULL)
+  vars <- all.vars(expr)
+  if (any(vars %in% est_vars)) return(list(dynamic = TRUE, values = NULL))
+  defined_targets <- unique(vapply(ir$decls, `[[`, character(1), "target"))
+  unavail <- setdiff(intersect(vars, defined_targets), names(ir$inputs))
+  if (length(unavail) > 0L) return(list(dynamic = TRUE, values = NULL))
+  env <- list2env(ir$inputs %||% list(), parent = ir_fun_env())
+  idx_used <- intersect(vars, decl$index_names)
+  val <- tryCatch({
+    if (length(idx_used) == 0L) {
+      as.numeric(eval(expr, env))
+    } else {
+      g_env <- c(as.list(as.data.frame(decl$grid)), list(`[` = ir_elementwise_bracket))
+      as.numeric(eval(expr, g_env, env))
+    }
+  }, error = function(e) NULL)
+  if (is.null(val) || length(val) == 0L || anyNA(val)) return(list(dynamic = FALSE, values = NULL))
+  list(dynamic = FALSE, values = val)
+}
+
+# 變數 v 的靜態支撐域（本質支撐 ∩ 常數截斷界／均勻界）與是否有參數相依的動態邊界
+ir_var_support <- function(ir, v, est_vars = NULL) {
+  if (is.null(est_vars)) {
+    stoch_decls <- Filter(\(d) identical(d$type, "stoch"), ir$decls)
+    tgs <- unique(vapply(stoch_decls, `[[`, character(1), "target"))
+    obs <- vapply(tgs, \(nm) any(ir$observed[[nm]]), logical(1))
+    est_vars <- tgs[!obs]
+  }
+  rows <- ir_var_rows(ir, v)
+  stoch_rows <- rows[ir$row_stoch[rows]]
+  ks <- unique(ir$row_decl[stoch_rows])
+  if (length(ks) == 0L) {
+    return(list(support = c(-Inf, Inf), dynamic_bounds = FALSE, dists = character()))
+  }
+  dists <- unique(vapply(ks, \(k) ir$decls[[k]]$dist, character(1)))
+  sup_mat <- vapply(dists, ir_dist_support, numeric(2))
+  lo <- max(sup_mat[1L, ])
+  hi <- min(sup_mat[2L, ])
+  dyn <- FALSE
+  for (k in ks) {
+    d <- ir$decls[[k]]
+    if (identical(d$dist, "dunif")) {
+      da <- ir_dist_args(d)
+      b_lo <- ir_eval_static_bound(ir, d, da$min, est_vars)
+      b_hi <- ir_eval_static_bound(ir, d, da$max, est_vars)
+      if (isTRUE(b_lo$dynamic)) dyn <- TRUE else if (!is.null(b_lo$values)) lo <- max(lo, min(b_lo$values))
+      if (isTRUE(b_hi$dynamic)) dyn <- TRUE else if (!is.null(b_hi$values)) hi <- min(hi, max(b_hi$values))
+    }
+    if (isTRUE(d$truncated)) {
+      rl <- as.list(d$rhs)
+      b_lo <- ir_eval_static_bound(ir, d, rl[["lower_"]], est_vars)
+      b_hi <- ir_eval_static_bound(ir, d, rl[["upper_"]], est_vars)
+      if (isTRUE(b_lo$dynamic)) dyn <- TRUE else if (!is.null(b_lo$values)) lo <- max(lo, min(b_lo$values))
+      if (isTRUE(b_hi$dynamic)) dyn <- TRUE else if (!is.null(b_hi$values)) hi <- min(hi, max(b_hi$values))
+    }
+  }
+  list(support = c(lo, hi), dynamic_bounds = dyn, dists = dists)
+}
+
 value_tr <- list(
   identity = list(
     backward = function(th, x, info) {
@@ -30,6 +140,22 @@ value_tr <- list(
         stop("jaba: `", v, "` (dbeta) needs starting values strictly in (0, 1) in `inits`", call. = FALSE)
       }
       stats::qlogis(p)
+    }
+  ),
+  # 一般常數區間 (lower, upper) 雙射（支援單側 (lower, Inf)、(-Inf, upper)、雙側 (lower, upper) 與無界）
+  bounds = list(
+    backward = function(th, x, info) {
+      sup <- info$support %||% c(-Inf, Inf)
+      x[info$idx] <- ir_from_free(th, sup)
+      list(x = x, jac = sum(ir_log_jacobian(th, sup)))
+    },
+    forward = function(x, info, v) {
+      sup <- info$support %||% c(-Inf, Inf)
+      vals <- as.numeric(x)[info$idx]
+      if (anyNA(vals) || any(vals <= sup[1L]) || any(vals >= sup[2L])) {
+        stop(sprintf("jaba: `%s` needs starting values strictly inside (%s, %s)", v, sup[1L], sup[2L]), call. = FALSE)
+      }
+      ir_to_free(vals, sup)
     }
   ),
   # ddirch 的參數（fixed 裡的機率向量）：每個節點 K 個元素只有 K - 1 個自由度。
@@ -67,11 +193,12 @@ value_tr <- list(
       off <- 0L
       jac <- 0
       is_pos <- isTRUE(info$positive)
+      lo <- if (!is.null(info$lower) && is.finite(info$lower)) info$lower else if (is_pos) 0 else -Inf
       for (pos in info$blocks) {
         m <- length(pos)
         th_b <- th[off + seq_len(m)]
-        if (is_pos) {
-          cur <- exp(th_b[1L])
+        if (is.finite(lo)) {
+          cur <- lo + exp(th_b[1L])
           jac <- jac + th_b[1L]
         } else {
           cur <- th_b[1L]
@@ -91,15 +218,16 @@ value_tr <- list(
     },
     forward = function(x, info, v) {
       is_pos <- isTRUE(info$positive)
+      lo <- if (!is.null(info$lower) && is.finite(info$lower)) info$lower else if (is_pos) 0 else -Inf
       unlist(lapply(info$blocks, \(pos) {
         vals <- as.numeric(x)[pos]
         if (anyNA(vals) || (length(vals) > 1L && any(diff(vals) <= 0))) {
           stop("jaba: `", v, "` (ordered) needs strictly ascending starting values in `inits`", call. = FALSE)
         }
-        if (is_pos && any(vals <= 0)) {
-          stop("jaba: `", v, "` (positive ordered) needs strictly positive starting values in `inits`", call. = FALSE)
+        if (is.finite(lo) && any(vals <= lo)) {
+          stop("jaba: `", v, "` (bounded ordered) needs starting values strictly above ", lo, " in `inits`", call. = FALSE)
         }
-        first_v <- if (is_pos) log(vals[1L]) else vals[1L]
+        first_v <- if (is.finite(lo)) log(vals[1L] - lo) else vals[1L]
         if (length(vals) == 1L) first_v else c(first_v, log(diff(vals)))
       }))
     }
@@ -232,14 +360,56 @@ transform_plan <- function(ir, fixed, log_par, pd_par, idx, ordered_par = list()
   })
 }
 
-# 自由參數向量（obj$par 的順序與名稱）→ fixed 變數在模式裡的值與 log Jacobian 總和（數值，不錄帶）
-transform_values <- function(ir, p, values = ir$values) {
+# 統一的逐變數變換規格（ir_transform v2）：含支撐域交集、dynamic_bounds、fix() free_mask 與 ordered 區塊
+ir_var_transform <- function(ir, v, fix = NULL, ordered = NULL, est_vars = NULL) {
+  dims <- ir$vars[[v]]$dims
+  n_elem <- prod(dims)
+  free_mask <- if (is.null(fix)) rep(TRUE, n_elem) else is.na(as.vector(fix))
+  idx <- intersect(ir_est_elems(ir, v), which(free_mask))
+  sup_info <- ir_var_support(ir, v, est_vars = est_vars)
+  sup <- sup_info$support
+  dists <- sup_info$dists
+  if (length(dists) > 0L && all(dists %in% c("dwish", "dinvwish"))) {
+    blocks <- lapply(ir_node_elems(ir, v), \(pos) {
+      p <- round(sqrt(length(pos)))
+      lt <- which(lower.tri(diag(p), diag = TRUE))
+      list(pos = pos, p = p, lt = lt, dg = which(lt %in% ((seq_len(p) - 1L) * (p + 1L) + 1L)))
+    })
+    return(list(kind = "pd", support = c(-Inf, Inf), dynamic_bounds = FALSE, free_mask = free_mask,
+      info = list(blocks = blocks)))
+  }
+  if (length(dists) > 0L && all(dists == "ddirch")) {
+    return(list(kind = "simplex", support = c(0, 1), dynamic_bounds = FALSE, free_mask = free_mask,
+      info = list(blocks = ir_node_elems(ir, v, stoch_only = TRUE))))
+  }
+  if (!is.null(ordered)) {
+    ax <- if (is.list(ordered)) ordered$axis else if (is.numeric(ordered)) as.integer(ordered) else NULL
+    blks <- if (is.list(ordered) && !is.null(ordered$blocks)) ordered$blocks else ordered_blocks(dims, axis = ax)
+    lo <- if (is.finite(sup[1L])) sup[1L] else -Inf
+    return(list(kind = "ordered", support = sup, dynamic_bounds = sup_info$dynamic_bounds, free_mask = free_mask,
+      info = list(blocks = blks, axis = ax, positive = isTRUE(lo == 0), lower = lo)))
+  }
+  kind <- if (identical(sup, c(-Inf, Inf))) {
+    "identity"
+  } else if (identical(sup, c(0, Inf))) {
+    "log"
+  } else if (identical(sup, c(0, 1))) {
+    "logit"
+  } else {
+    "bounds"
+  }
+  list(kind = kind, support = sup, dynamic_bounds = sup_info$dynamic_bounds, free_mask = free_mask,
+    info = list(idx = idx, support = sup))
+}
+
+# 自由參數向量（obj$par 的順序與名稱）→ fixed 變數在模式裡的值與 log Jacobian 總和（with_jacobian = FALSE 時 jac = 0）
+transform_values <- function(ir, p, values = ir$values, with_jacobian = TRUE) {
   jac <- 0
   for (v in names(ir$layer$transform)) {
     tr <- ir$layer$transform[[v]]
     out <- value_tr[[tr$kind]]$backward(unname(p[names(p) == v]), values[[v]], tr$info)
     values[[v]] <- out$x
-    jac <- jac + out$jac
+    if (with_jacobian) jac <- jac + out$jac
   }
   list(values = values, jac = jac)
 }

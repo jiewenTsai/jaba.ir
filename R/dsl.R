@@ -2423,12 +2423,26 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
       v, v), call. = FALSE)
   }
 
-  same_opts <- function(nm, what) {
-    vals <- unique(lapply(opts[[nm]], \(a) a[[what]]))
-    if (length(vals) > 1L) stop(sprintf("jaba_model: %s(%s =) must be the same for every variable", nm, what), call. = FALSE)
-    vals[[1]]
+  # 逐變數推論規則表（rules[[var]] = list(rule = ..., ...)），允許 quadrature 不同點數與 vi() 混搭
+  rules_out <- list()
+  for (m_nm in names(opts)) {
+    for (v_nm in names(opts[[m_nm]])) {
+      rules_out[[v_nm]] <- c(list(rule = m_nm), opts[[m_nm]][[v_nm]])
+    }
   }
-  sr_adaptive <- if (!is.null(opts$quadrature)) same_opts("quadrature", "points")
+  sr_adaptive <- if (!is.null(opts$quadrature)) {
+    pts <- lapply(opts$quadrature, `[[`, "points")
+    non_null <- Filter(Negate(is.null), pts)
+    if (length(non_null) == 0L) {
+      NULL
+    } else if (length(unique(non_null)) == 1L && length(non_null) == length(pts)) {
+      non_null[[1L]]
+    } else if (length(unique(non_null)) == 1L) {
+      non_null[[1L]]
+    } else {
+      vapply(pts, \(p) if (is.null(p)) NA_integer_ else as.integer(p), integer(1))
+    }
+  }
   sr_grid <- if (!is.null(opts$grid)) {
     nodes <- lapply(opts$grid, \(a) a$nodes)
     if (any(vapply(nodes, is.null, logical(1)))) nodes <- NULL
@@ -2436,16 +2450,17 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   }
   vi <- NULL
   if (!is.null(opts$vi)) {
-    other <- setdiff(names(opts), c("vi", "enumerate"))
-    if (length(other) > 0L) {
-      stop(sprintf("jaba_model: vi() applies to all continuous latent variables together; use vi() instead of %s()",
-        other[1]), call. = FALSE)
+    u_vi <- unique(opts$vi)
+    if (length(u_vi) == 1L) {
+      a <- u_vi[[1L]]
+      vi <- list(vi_method = a$method, q = a$q, S = a$S)
+      vi <- vi[!vapply(vi, is.null, logical(1))]
+    } else {
+      vi <- lapply(opts$vi, \(a) {
+        x <- list(vi_method = a$method, q = a$q, S = a$S)
+        x[!vapply(x, is.null, logical(1))]
+      })
     }
-    if (!is.null(opts$enumerate)) stop("jaba_model: vi() with enumerate() is not available yet", call. = FALSE)
-    a <- opts$vi[[1]]
-    if (length(unique(opts$vi)) > 1L) stop("jaba_model: vi() must have the same settings for every variable", call. = FALSE)
-    vi <- list(vi_method = a$method, q = a$q, S = a$S)
-    vi <- vi[!vapply(vi, is.null, logical(1))]
   }
 
   cut_out <- NULL
@@ -2467,6 +2482,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   list(
     code = as.call(c(list(as.name("{")), out)),
     latent = if (length(latent) > 0L) latent,
+    rules = if (length(rules_out) > 0L) rules_out,
     constants = ctx$constants,
     sr_adaptive = sr_adaptive,
     sr_grid = sr_grid,
