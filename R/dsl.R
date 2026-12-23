@@ -894,6 +894,39 @@ dsl_index <- function(e, dims, n, i, in_red = FALSE) {
   e
 }
 
+# 記下變數某一軸的標籤：索引它的因子的水準，或 coords 的座標。同一軸被兩組不同的標籤索引時作廢（NA），
+# 之後照整數命名。因子的整數碼照水準的順序（預設是字母順序），不一定是資料裡出現的順序，
+# 所以 a[1] 是哪一題要看水準，後端用這份標籤把元素叫成 a[水準]
+dsl_note_labels <- function(ctx, v, ax, lv) {
+  cur <- ctx$axis_labels[[v]] %||% list()
+  key <- as.character(ax)
+  old <- cur[[key]]
+  cur[[key]] <- if (is.null(old) || identical(old, as.character(lv))) as.character(lv) else NA_character_
+  ctx$axis_labels[[v]] <- cur
+  invisible(NULL)
+}
+
+# 每個變數每一軸的標籤（沒有就是 NULL）。長度要等於那一軸的大小，而且不重複，否則不用
+dsl_axis_labels <- function(ctx) {
+  out <- list()
+  vars <- unique(c(names(ctx$axis_labels), names(ctx$dim_names)))
+  for (v in vars) {
+    d <- ctx$dims[[v]]
+    if (is.null(d)) next
+    lab <- vector("list", length(d))
+    for (a in seq_along(d)) {
+      l <- ctx$axis_labels[[v]][[as.character(a)]]
+      cn <- ctx$dim_names[[v]]
+      if (is.null(l) && !is.null(cn) && length(cn) >= a && !is.null(ctx$coords) && !is.null(ctx$coords[[cn[a]]])) {
+        l <- as.character(ctx$coords[[cn[a]]])
+      }
+      if (is.character(l) && !anyNA(l) && length(l) == d[a] && !anyDuplicated(l)) lab[[a]] <- l
+    }
+    if (any(!vapply(lab, is.null, logical(1)))) out[[v]] <- lab
+  }
+  out
+}
+
 # 將索引處的 factor / character 資料向量對齊 coords 座標軸（避免 alphabetical factor 置換與非數值索引退化）
 dsl_map_coord_idx <- function(e, ctx) {
   if (!is.call(e)) return(e)
@@ -926,6 +959,7 @@ dsl_map_coord_idx <- function(e, ctx) {
               ctx$mapped_coord_of[[nm]] <- lvls
               ctx$overrides[[nm]] <- as.integer(mapped)
               ctx$env[[nm]] <- as.integer(mapped)
+              dsl_note_labels(ctx, v, ax, lvls)
             } else if (is.character(raw_col)) {
               stop(sprintf("jaba_model: character index `%s` into `%s` requires `coords = list(...)` and a named coordinate dimension on `%s`",
                 nm, v, v), call. = FALSE)
@@ -935,6 +969,7 @@ dsl_map_coord_idx <- function(e, ctx) {
                 ctx$overrides[[nm]] <- as.integer(raw_col)
                 ctx$env[[nm]] <- as.integer(raw_col)
               }
+              dsl_note_labels(ctx, v, ax, levels(raw_col))
             }
           }
         }
@@ -2042,6 +2077,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   ctx$coords <- coords
   ctx$orig_data <- data
   ctx$mapped_coord_of <- list()
+  ctx$axis_labels <- list()
   ctx$overrides <- list()
   ctx$dims <- lapply(data, \(x) as.integer(dim(x) %||% length(x)))
   ctx$dim_names <- list()
@@ -2498,6 +2534,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
     cut = cut_out,
     coords = coords,
     dim_names = ctx$dim_names,
+    labels = dsl_axis_labels(ctx),
     data = utils::modifyList(ctx$overrides, overrides)
   )
 }

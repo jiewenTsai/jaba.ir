@@ -1,5 +1,9 @@
 # jaba.ir 0.6.0 (development)
 
+- `dsl_translate()` returns `labels`: for each variable, the labels of each axis, taken from the levels of the
+  factor that indexes it or from `coords`. Backends use them to name parameter elements (`a[q01]` instead of
+  `a[1]`). An axis indexed by two factors with different levels has no labels.
+
 - Two packages that use jaba.ir are renamed: the RTMB engine jaba is now jaba.rtmb, and jaba.cond is now jaba.
   jaba.ir looks for the density and function tables of the RTMB engine in the namespace `jaba.rtmb`.
 
