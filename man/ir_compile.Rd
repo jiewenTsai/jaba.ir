@@ -23,7 +23,7 @@ ir_layer(
   ordered_par = list(),
   bayes = FALSE
 )
-transform_values(ir, p, values = ir$values)
+transform_values(ir, p, values = ir$values, with_jacobian = TRUE)
 ir_validate(ir)
 }
 \arguments{
@@ -37,6 +37,7 @@ ir_validate(ir)
 \item{bayes}{Logical; whether priors on \code{fixed} parameters enter the objective.}
 \item{p}{Named numeric vector of unconstrained parameter values.}
 \item{values}{Optional list of current IR variable values.}
+\item{with_jacobian}{Logical; \code{FALSE} leaves the log-Jacobian of the transforms out (it is returned as 0).}
 }
 \value{
 An IR object containing declarations, variable table, topological order, row-level dependency graph, and (after \code{ir_layer()}) layer and transform plans.
