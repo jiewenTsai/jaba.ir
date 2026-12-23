@@ -698,7 +698,9 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
   cse <- ir_cse(ir, templates = dt$templates, decl_scope = decl_scope)
 
   structure(list(
-    ir = ir,
+    # 畫圖用的小表（宣告順序、每個變數的維度）。不夾帶整份 IR：jaba.cond 會把 IR 瘦身，夾帶會讓瘦身失效
+    decl_order = ir$order,
+    var_dims = lapply(ir$vars, `[[`, "dims"),
     est_vars = est_vars,
     data_vars = data_vars,
     rules = norm_rules,

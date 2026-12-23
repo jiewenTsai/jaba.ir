@@ -28,6 +28,22 @@ dsl_translate(
 \item{inference}{Optional named list overriding latent-variable inference strategies without editing \code{model}.}
 \item{strict}{Logical; when \code{TRUE} (default), enforces explicit \code{observed = TRUE}, closed lexical scope, canonical R link functions, \code{|> ordered()} on free cutpoints, and disallows legacy aliases.}
 }
+\section{Inference rules}{
+A latent variable takes its rule from a pipe after its declaration:
+\itemize{
+\item \code{|> quadrature(points = )}: integrated for each unit by adaptive Gauss-Hermite quadrature.
+\item \code{|> enumerate()}: a discrete latent variable, summed over its classes.
+\item \code{|> laplace()}: integrated by the Laplace approximation.
+\item \code{|> variational(S = )}, with the short form \code{|> vi()}: given a variational distribution.
+  The two names are the same rule. What it means depends on the other latent variables: alone, or on every
+  variable of a unit, it is a variational family for each unit; on a latent variable shared by the units
+  (raters, random item effects) while the variable of each unit carries \code{|> quadrature()}, the backend
+  uses collapsed variational inference (\pkg{jaba.torch}: the units are integrated by quadrature and the shared
+  layer gets a Gaussian with a sparse precision matrix; \code{S} is the number of draws).
+}
+Once one latent variable carries a rule, the backends no longer assign the others automatically: each latent
+variable needs its own rule.
+}
 \value{
 \code{jaba_model()}, \code{jaba()} (deprecated), and \code{dsl_set_inference()} return a \code{jaba_dsl} object;
 \code{dsl_translate()} returns a translated list containing the IR AST, constants, data overrides, maps, ties, ordered transforms, cut settings, coordinates, dimension names, and latent layer specifications.

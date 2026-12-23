@@ -2,36 +2,25 @@
 # 一次服務 jaba、jaba.torch、jaba.cond、jaba.code 四個前端。
 
 ir_extract_ir_plan <- function(x) {
-  if (inherits(x, "jaba_ir_graph_plan")) {
-    return(list(ir = x$ir, plan = x))
+  rules_of <- function(lv) {
+    rules <- list()
+    for (v in lv$sr %||% character()) rules[[v]] <- list(rule = "quadrature")
+    for (v in lv$random %||% character()) rules[[v]] <- list(rule = "laplace")
+    for (v in lv$marginalize %||% character()) rules[[v]] <- list(rule = "enumerate")
+    rules
   }
+  if (inherits(x, "jaba_ir_graph_plan")) return(x)
   if (is.list(x) && !is.null(x$decls) && !is.null(x$vars)) {
-    gp <- if (!is.null(x$graph_plan)) x$graph_plan else NULL
-    if (is.null(gp) && !is.null(x$layer$vars)) {
-      lv <- x$layer$vars
-      rules <- list()
-      for (v in lv$sr %||% character()) rules[[v]] <- list(rule = "quadrature")
-      for (v in lv$random %||% character()) rules[[v]] <- list(rule = "laplace")
-      for (v in lv$marginalize %||% character()) rules[[v]] <- list(rule = "enumerate")
-      gp <- ir_graph_plan(x, rules = rules)
-    }
-    return(list(ir = x, plan = gp))
+    if (!is.null(x$graph_plan)) return(x$graph_plan)
+    return(ir_graph_plan(x, rules = rules_of(x$layer$vars)))
   }
-  # 相容 jaba_model / jaba_cond / jaba_torch / jaba_fit 等包裝物件
+  # jaba_model、jaba_cond、jaba.torch 與 jaba_fit 等包裝物件
   if (is.list(x)) {
     if (!is.null(x$model) && is.list(x$model)) return(ir_extract_ir_plan(x$model))
-    if (!is.null(x$meta$ir)) return(list(ir = x$meta$ir, plan = x$meta$graph_plan))
-    if (!is.null(x$ir)) {
-      gp <- x$graph_plan %||% NULL
-      if (is.null(gp) && !is.null(x$layers)) {
-        rules <- list()
-        for (v in x$layers$sr %||% character()) rules[[v]] <- list(rule = "quadrature")
-        for (v in x$layers$random %||% character()) rules[[v]] <- list(rule = "laplace")
-        for (v in x$layers$marginalize %||% character()) rules[[v]] <- list(rule = "enumerate")
-        gp <- ir_graph_plan(x$ir, rules = rules)
-      }
-      return(list(ir = x$ir, plan = gp))
-    }
+    if (!is.null(x$meta$graph_plan)) return(x$meta$graph_plan)
+    if (!is.null(x$graph_plan)) return(x$graph_plan)
+    if (!is.null(x$meta$ir)) return(ir_graph_plan(x$meta$ir))
+    if (!is.null(x$ir)) return(ir_graph_plan(x$ir, rules = rules_of(x$layers)))
   }
   stop("jaba.ir: expected a jaba_ir, jaba_ir_graph_plan, or a compiled jaba/jaba.torch/jaba.cond model", call. = FALSE)
 }
@@ -48,11 +37,15 @@ ir_extract_ir_plan <- function(x) {
 #' @export
 ir_graph_data <- function(x, view = c("plan", "dag", "moral"), show_determ = TRUE) {
   view <- match.arg(view)
-  ex <- ir_extract_ir_plan(x)
-  ir <- ex$ir
-  gp <- ex$plan
-  if (is.null(ir)) stop("jaba.ir: graph plan does not carry its source IR", call. = FALSE)
-  if (is.null(gp)) gp <- ir_graph_plan(ir)
+  # 已經建好的圖資料（例如 jaba.code 的訊息圖）直接畫，不再從 IR 重建
+  if (inherits(x, "jaba_graph_data")) return(x)
+  # 只用圖計畫畫圖：節點來自 gp$decls，維度來自 gp$var_dims，不需要完整的 IR
+  gp <- ir_extract_ir_plan(x)
+  if (is.null(gp$decl_order) || is.null(gp$var_dims)) {
+    stop("jaba.ir: this graph plan was built by an older jaba.ir; build the model again", call. = FALSE)
+  }
+  decls <- gp$decls
+  ord <- gp$decl_order
 
   est <- gp$est_vars
   bkt <- gp$buckets
@@ -63,20 +56,20 @@ ir_graph_data <- function(x, view = c("plan", "dag", "moral"), show_determ = TRU
   outer_vars <- bkt$outer %||% character()
 
   # 每個宣告目標彙整成一個圖節點
-  targets <- unique(vapply(ir$decls[ir$order], `[[`, character(1), "target"))
-  def_by_var <- split(seq_along(ir$decls), vapply(ir$decls, `[[`, character(1), "target"))
+  targets <- unique(vapply(decls[ord], `[[`, character(1), "target"))
+  def_by_var <- split(seq_along(decls), vapply(decls, `[[`, character(1), "target"))
 
   node_rows <- list()
   for (v in targets) {
     ks <- def_by_var[[v]]
-    types <- unique(vapply(ir$decls[ks], `[[`, character(1), "type"))
+    types <- unique(vapply(decls[ks], `[[`, character(1), "type"))
     is_det <- all(types == "determ")
     if (is_det && !isTRUE(show_determ)) next
-    dists <- unique(vapply(ir$decls[ks], \(d) d$dist %||% "", character(1)))
+    dists <- unique(vapply(decls[ks], \(d) d$dist %||% "", character(1)))
     dists <- dists[nzchar(dists)]
-    dims <- ir$vars[[v]]$dims
+    dims <- gp$var_dims[[v]]
     dim_txt <- if (length(dims) == 0L || (length(dims) == 1L && dims == 1L)) "1" else paste(dims, collapse = "x")
-    is_obs <- isTRUE(ir$vars[[v]]$data) && !is_det
+    is_obs <- v %in% gp$data_vars && !is_det
     role <- if (is_det) {
       "determ"
     } else if (is_obs) {
@@ -130,9 +123,8 @@ ir_graph_data <- function(x, view = c("plan", "dag", "moral"), show_determ = TRU
   e_from <- character()
   e_to <- character()
   e_kind <- character()
-  for (k in ir$order) {
-    d <- ir$decls[[k]]
-    tgt <- d$target
+  for (k in ord) {
+    tgt <- decls[[k]]$target
     if (!tgt %in% keep_ids) next
     ps <- if (isTRUE(show_determ)) gp$decls[[k]]$direct_vars else gp$decls[[k]]$trans_vars
     ps <- setdiff(intersect(ps, keep_ids), tgt)
@@ -143,24 +135,20 @@ ir_graph_data <- function(x, view = c("plan", "dag", "moral"), show_determ = TRU
     }
   }
 
-  # 道德圖邊（共現父母）與消去樹邊
-  if (view == "moral" || (view == "plan" && identical(gp$elim_tree$kind, "nested_tree"))) {
-    if (view == "moral") {
-      nz <- ir_sparsity_pattern(ir, vars = intersect(est, keep_ids), active_decls = gp$active_decls)
-      if (nrow(nz) >= 2L) {
-        vn <- rownames(nz)
-        for (i in seq_len(nrow(nz) - 1L)) {
-          for (j in seq.int(i + 1L, nrow(nz))) {
-            if (isTRUE(nz[i, j])) {
-              a <- vn[i]; b <- vn[j]
-              already <- any((e_from == a & e_to == b) | (e_from == b & e_to == a))
-              if (!already) {
-                e_from <- c(e_from, a)
-                e_to <- c(e_to, b)
-                e_kind <- c(e_kind, "moral")
-              }
-            }
-          }
+  # 道德圖邊：同一個作用中的隨機宣告裡碰在一起的未知變數（宣告的目標加上它展開後讀到的變數）
+  if (view == "moral") {
+    mv <- intersect(est, keep_ids)
+    for (k in gp$active_decls) {
+      if (!identical(decls[[k]]$type, "stoch")) next
+      hit <- intersect(mv, c(decls[[k]]$target, decls[[k]]$trans_vars))
+      if (length(hit) < 2L) next
+      pr <- utils::combn(hit, 2L)
+      for (j in seq_len(ncol(pr))) {
+        a <- pr[1L, j]; b <- pr[2L, j]
+        if (!any((e_from == a & e_to == b) | (e_from == b & e_to == a))) {
+          e_from <- c(e_from, a)
+          e_to <- c(e_to, b)
+          e_kind <- c(e_kind, "moral")
         }
       }
     }
@@ -175,16 +163,47 @@ ir_graph_data <- function(x, view = c("plan", "dag", "moral"), show_determ = TRU
   rownames(edges) <- NULL
   rownames(nodes) <- NULL
 
-  list(
+  structure(list(
     nodes = nodes,
     edges = edges,
     view = view,
     elim_tree = gp$elim_tree,
     cse_count = length(gp$cse %||% list())
-  )
+  ), class = "jaba_graph_data")
 }
 
 ir_viz_id <- function(x) paste0("n_", gsub("[^A-Za-z0-9_]", "_", x))
+
+# 每個節點的形狀與顏色：先照角色給預設，`nodes` 自己帶 shape、fill、border 欄位時以它為準。
+# 這樣別的套件（jaba.code 的訊息圖）可以用自己的角色，三個輸出函數不必認得那些角色。
+# 形狀：box、rounded、ellipse、diamond、hexagon、double。
+ir_viz_node_style <- function(nodes) {
+  shape_of <- c(outer = "box", quadrature = "ellipse", variational = "ellipse", laplace = "rounded",
+    psi_cvi = "rounded", enumerate = "hexagon", determ = "diamond", obs = "double", stoch = "box")
+  fill_of <- c(outer = "#E8F1FA", quadrature = "#E6FFFA", variational = "#FAF5FF", laplace = "#FFF5F5",
+    psi_cvi = "#FEFCBF", enumerate = "#EDF2F7", determ = "#F7FAFC", obs = "#E2E8F0", stoch = "#FFFFFF")
+  bord_of <- c(outer = "#2B6CB0", quadrature = "#2C7A7B", variational = "#6B46C1", laplace = "#C53030",
+    psi_cvi = "#B7791F", enumerate = "#4A5568", determ = "#718096", obs = "#1A202C", stoch = "#4A5568")
+  pick <- function(tab, col, default) {
+    out <- unname(tab[nodes$role])
+    out[is.na(out)] <- default
+    own <- nodes[[col]]
+    if (!is.null(own)) {
+      use <- !is.na(own) & nzchar(own)
+      out[use] <- own[use]
+    }
+    out
+  }
+  data.frame(shape = pick(shape_of, "shape", "box"), fill = pick(fill_of, "fill", "#FFFFFF"),
+    border = pick(bord_of, "border", "#4A5568"), stringsAsFactors = FALSE)
+}
+
+# 邊的種類：dag（實線箭頭）、moral（虛線、無箭頭）、changed 與 added（粗線）、dropped（虛線箭頭）。
+# 邊可以帶 label 欄位。
+ir_viz_edge_label <- function(edges, i) {
+  lb <- edges$label[i]
+  if (is.null(lb) || is.na(lb) || !nzchar(lb)) "" else lb
+}
 
 #' Export an IR graph as Mermaid flowchart syntax
 #'
@@ -199,30 +218,32 @@ ir_mermaid <- function(x, view = c("plan", "dag", "moral"), direction = c("TD", 
   nodes <- gd$nodes
   edges <- gd$edges
   lines <- c(sprintf("flowchart %s", direction))
+  st <- ir_viz_node_style(nodes)
   for (i in seq_len(nrow(nodes))) {
     nid <- ir_viz_id(nodes$id[i])
     lbl <- gsub("\"", "'", gsub("\n", "<br/>", nodes$label[i], fixed = TRUE), fixed = TRUE)
     r <- nodes$role[i]
-    shape <- switch(r,
-      determ = sprintf("%s{\"%s\"}", nid, lbl),
-      obs = sprintf("%s[[\"%s\"]]", nid, lbl),
-      quadrature = sprintf("%s((\"%s\"))", nid, lbl),
-      variational = sprintf("%s((\"%s\"))", nid, lbl),
-      enumerate = sprintf("%s{{\"%s\"}}", nid, lbl),
-      laplace = sprintf("%s([\"%s\"])", nid, lbl),
-      psi_cvi = sprintf("%s([\"%s\"])", nid, lbl),
+    shape <- switch(st$shape[i],
+      diamond = sprintf("%s{\"%s\"}", nid, lbl),
+      double = sprintf("%s[[\"%s\"]]", nid, lbl),
+      ellipse = sprintf("%s((\"%s\"))", nid, lbl),
+      hexagon = sprintf("%s{{\"%s\"}}", nid, lbl),
+      rounded = sprintf("%s([\"%s\"])", nid, lbl),
       sprintf("%s[\"%s\"]", nid, lbl)
     )
-    lines <- c(lines, paste0("  ", shape, ":::", r))
+    lines <- c(lines, paste0("  ", shape, ":::", gsub("[^A-Za-z0-9_]", "_", r)))
   }
   for (i in seq_len(nrow(edges))) {
     a <- ir_viz_id(edges$from[i])
     b <- ir_viz_id(edges$to[i])
-    if (identical(edges$kind[i], "moral")) {
-      lines <- c(lines, sprintf("  %s -.- %s", a, b))
-    } else {
-      lines <- c(lines, sprintf("  %s --> %s", a, b))
-    }
+    lb <- gsub("[|\"]", "'", ir_viz_edge_label(edges, i))
+    lb <- if (nzchar(lb)) sprintf("|%s|", lb) else ""
+    lines <- c(lines, switch(edges$kind[i],
+      moral = sprintf("  %s -.-%s %s", a, lb, b),
+      dropped = sprintf("  %s -.->%s %s", a, lb, b),
+      changed = ,
+      added = sprintf("  %s ==>%s %s", a, lb, b),
+      sprintf("  %s -->%s %s", a, lb, b)))
   }
   styles <- c(
     "  classDef outer fill:#E8F1FA,stroke:#2B6CB0,color:#1A365D",
@@ -235,6 +256,11 @@ ir_mermaid <- function(x, view = c("plan", "dag", "moral"), direction = c("TD", 
     "  classDef obs fill:#E2E8F0,stroke:#1A202C,stroke-width:2px,color:#1A202C",
     "  classDef stoch fill:#FFFFFF,stroke:#4A5568,color:#1A202C"
   )
+  # 內建角色以外的（別的套件自己的角色）：照節點帶來的顏色各寫一行
+  known <- c("outer", "quadrature", "variational", "laplace", "psi_cvi", "enumerate", "determ", "obs", "stoch")
+  extra <- which(!nodes$role %in% known & !duplicated(nodes$role))
+  styles <- c(styles, sprintf("  classDef %s fill:%s,stroke:%s,color:#1A202C",
+    gsub("[^A-Za-z0-9_]", "_", nodes$role[extra]), st$fill[extra], st$border[extra]))
   paste(c(lines, styles), collapse = "\n")
 }
 
@@ -250,41 +276,37 @@ ir_dot <- function(x, view = c("plan", "dag", "moral"), rankdir = c("TB", "LR"),
   gd <- ir_graph_data(x, view = view, show_determ = show_determ)
   nodes <- gd$nodes
   edges <- gd$edges
-  pal <- c(
-    outer = "#E8F1FA", quadrature = "#E6FFFA", variational = "#FAF5FF",
-    laplace = "#FFF5F5", psi_cvi = "#FEFCBF", enumerate = "#EDF2F7",
-    determ = "#F7FAFC", obs = "#E2E8F0", stoch = "#FFFFFF"
-  )
+  st <- ir_viz_node_style(nodes)
   lines <- c(
     "digraph jaba_ir {",
     sprintf("  rankdir=%s;", rankdir),
-    "  node [fontname=\"Helvetica\", fontsize=10, style=\"filled\"];"
+    "  node [fontname=\"Helvetica\", fontsize=10, style=\"filled\"];",
+    "  edge [fontname=\"Helvetica\", fontsize=9];"
   )
   for (i in seq_len(nrow(nodes))) {
     nid <- ir_viz_id(nodes$id[i])
     lbl <- gsub("\"", "\\\"", gsub("\n", "\\n", nodes$label[i], fixed = TRUE), fixed = TRUE)
-    r <- nodes$role[i]
-    sh <- switch(r,
-      determ = "diamond",
-      obs = "box, peripheries=2",
-      quadrature = "ellipse",
-      variational = "ellipse",
-      enumerate = "hexagon",
-      laplace = "box, style=\"rounded,filled\"",
-      psi_cvi = "box, style=\"rounded,filled\"",
+    sh <- switch(st$shape[i],
+      diamond = "diamond",
+      double = "box, peripheries=2",
+      ellipse = "ellipse",
+      hexagon = "hexagon",
+      rounded = "box, style=\"rounded,filled\"",
       "box"
     )
-    fill <- pal[[r]] %||% "#FFFFFF"
-    lines <- c(lines, sprintf("  %s [label=\"%s\", shape=%s, fillcolor=\"%s\"];", nid, lbl, sh, fill))
+    lines <- c(lines, sprintf("  %s [label=\"%s\", shape=%s, fillcolor=\"%s\", color=\"%s\"];", nid, lbl, sh, st$fill[i], st$border[i]))
   }
   for (i in seq_len(nrow(edges))) {
     a <- ir_viz_id(edges$from[i])
     b <- ir_viz_id(edges$to[i])
-    if (identical(edges$kind[i], "moral")) {
-      lines <- c(lines, sprintf("  %s -> %s [dir=none, style=dashed, color=\"#A0AEC0\"];", a, b))
-    } else {
-      lines <- c(lines, sprintf("  %s -> %s;", a, b))
-    }
+    lb <- gsub("\"", "'", ir_viz_edge_label(edges, i), fixed = TRUE)
+    attr <- c(if (nzchar(lb)) sprintf("label=\"%s\"", lb), switch(edges$kind[i],
+      moral = c("dir=none", "style=dashed", "color=\"#A0AEC0\""),
+      dropped = c("style=dashed", "color=\"#A0AEC0\""),
+      changed = ,
+      added = c("penwidth=2", "color=\"#C05621\""),
+      NULL))
+    lines <- c(lines, if (length(attr) > 0L) sprintf("  %s -> %s [%s];", a, b, paste(attr, collapse = ", ")) else sprintf("  %s -> %s;", a, b))
   }
   paste(c(lines, "}"), collapse = "\n")
 }
@@ -294,7 +316,7 @@ ir_layout_layered <- function(nodes, edges) {
   n <- nrow(nodes)
   if (n == 0L) return(data.frame(x = numeric(), y = numeric(), layer = integer()))
   ids <- nodes$id
-  dag_e <- edges[edges$kind == "dag", , drop = FALSE]
+  dag_e <- edges[edges$kind != "moral", , drop = FALSE]
   layer <- rep(1L, n)
   names(layer) <- ids
   for (iter in seq_len(n)) {
@@ -316,20 +338,31 @@ ir_layout_layered <- function(nodes, edges) {
   }
   x <- numeric(n)
   y <- numeric(n)
+  slot <- vector("list", max_l)
   for (lv in seq_len(max_l)) {
     idx <- which(layer == lv)
-    m <- length(idx)
-    if (m == 0L) next
-    # 依父母的平均 x 排序減少交叉
-    if (lv > 1L && m > 1L && nrow(dag_e) > 0L) {
-      score <- vapply(ids[idx], \(id) {
-        ps <- dag_e$from[dag_e$to == id]
-        if (length(ps) == 0L) 0.5 else mean(x[match(ps, ids)])
-      }, numeric(1))
-      idx <- idx[order(score, ids[idx])]
-    }
-    x[idx] <- seq_len(m) / (m + 1)
+    slot[[lv]] <- idx
+    x[idx] <- seq_along(idx) / (length(idx) + 1)
     y[idx] <- if (max_l == 1L) 0.5 else 1 - (lv - 1) / (max_l - 1)
+  }
+  # 減少交叉：每一層照鄰居的平均 x 排序，往下掃（看父母）再往上掃（看子女），做兩輪
+  nb_mean <- function(id, down) {
+    nb <- if (down) dag_e$from[dag_e$to == id] else dag_e$to[dag_e$from == id]
+    if (length(nb) == 0L) NA_real_ else mean(x[match(nb, ids)])
+  }
+  if (nrow(dag_e) > 0L && max_l > 1L) {
+    for (sweep in 1:4) {
+      down <- sweep %% 2L == 1L
+      for (lv in if (down) seq.int(2L, max_l) else seq.int(max_l - 1L, 1L)) {
+        idx <- slot[[lv]]
+        if (length(idx) < 2L) next
+        score <- vapply(ids[idx], nb_mean, numeric(1), down = down)
+        score[is.na(score)] <- x[idx][is.na(score)]
+        idx <- idx[order(score, x[idx])]
+        slot[[lv]] <- idx
+        x[idx] <- seq_along(idx) / (length(idx) + 1)
+      }
+    }
   }
   data.frame(x = x, y = y, layer = as.integer(layer))
 }
@@ -375,23 +408,14 @@ ir_plot <- function(x, view = c("plan", "dag", "moral"), engine = c("base", "Dia
   old_par <- graphics::par(mar = c(1.5, 1, 2.8, 1))
   on.exit(graphics::par(old_par), add = TRUE)
 
-  title_txt <- main %||% sprintf("jaba.ir graph (%s%s)", view,
+  title_txt <- main %||% gd$title %||% sprintf("jaba.ir graph (%s%s)", view,
     if (!is.null(gd$elim_tree$kind) && !identical(gd$elim_tree$kind, "none")) paste0(", tree: ", gd$elim_tree$kind) else "")
   graphics::plot.new()
   graphics::plot.window(xlim = c(-0.04, 1.04), ylim = c(-0.14, 1.10))
   graphics::title(main = title_txt, cex.main = 1.05)
   if (n == 0L) return(invisible(gd))
 
-  fill_pal <- c(
-    outer = "#E8F1FA", quadrature = "#E6FFFA", variational = "#FAF5FF",
-    laplace = "#FFF5F5", psi_cvi = "#FEFCBF", enumerate = "#EDF2F7",
-    determ = "#F7FAFC", obs = "#E2E8F0", stoch = "#FFFFFF"
-  )
-  bord_pal <- c(
-    outer = "#2B6CB0", quadrature = "#2C7A7B", variational = "#6B46C1",
-    laplace = "#C53030", psi_cvi = "#B7791F", enumerate = "#4A5568",
-    determ = "#718096", obs = "#1A202C", stoch = "#4A5568"
-  )
+  st <- ir_viz_node_style(nodes)
 
   max_per_layer <- max(table(pos$layer))
   n_layers <- length(unique(pos$layer))
@@ -405,9 +429,13 @@ ir_plot <- function(x, view = c("plan", "dag", "moral"), engine = c("base", "Dia
     if (is.na(i1) || is.na(i2)) next
     x1 <- pos$x[i1]; y1 <- pos$y[i1]
     x2 <- pos$x[i2]; y2 <- pos$y[i2]
-    if (identical(edges$kind[k], "moral")) {
+    ek <- edges$kind[k]
+    if (identical(ek, "moral")) {
       graphics::segments(x1, y1, x2, y2, col = "#A0AEC0", lty = 2, lwd = 1.2)
     } else {
+      e_col <- switch(ek, dropped = "#A0AEC0", changed = , added = "#C05621", "#4A5568")
+      e_lty <- if (identical(ek, "dropped")) 2 else 1
+      e_lwd <- if (ek %in% c("changed", "added")) 2.2 else 1.2
       dx <- x2 - x1; dy <- y2 - y1
       len <- sqrt(dx^2 + dy^2)
       if (len > 1e-6) {
@@ -415,24 +443,35 @@ ir_plot <- function(x, view = c("plan", "dag", "moral"), engine = c("base", "Dia
         sy <- y1 + dy * min(0.45, bh / len)
         ex <- x2 - dx * min(0.45, (bh * 1.15) / len)
         ey <- y2 - dy * min(0.45, (bh * 1.15) / len)
-        graphics::arrows(sx, sy, ex, ey, length = 0.08, angle = 22, col = "#4A5568", lwd = 1.2)
+        graphics::arrows(sx, sy, ex, ey, length = 0.08, angle = 22, col = e_col, lwd = e_lwd, lty = e_lty)
+        e_lab <- ir_viz_edge_label(edges, k)
+        if (nzchar(e_lab)) {
+          # 進同一個節點的邊，標籤沿著邊錯開（0.40、0.55、0.70 再循環），底下墊白底
+          at <- 0.40 + 0.15 * ((sum(edges$to[seq_len(k)] == edges$to[k]) - 1L) %% 3L)
+          lx <- sx + at * (ex - sx); ly <- sy + at * (ey - sy)
+          hw <- graphics::strwidth(e_lab, cex = 0.62) / 2 + 0.004
+          hh <- graphics::strheight(e_lab, cex = 0.62) / 2 + 0.006
+          graphics::rect(lx - hw, ly - hh, lx + hw, ly + hh, col = "#FFFFFF", border = NA)
+          graphics::text(lx, ly, labels = e_lab, cex = 0.62, col = e_col)
+        }
       }
     }
   }
 
   # 畫節點（依角色不同形狀）
   for (i in seq_len(n)) {
-    r <- nodes$role[i]
     cx <- pos$x[i]; cy <- pos$y[i]
-    fl <- fill_pal[[r]] %||% "#FFFFFF"
-    bd <- bord_pal[[r]] %||% "#4A5568"
-    if (r %in% c("quadrature", "variational")) {
+    fl <- st$fill[i]
+    bd <- st$border[i]
+    sh <- st$shape[i]
+    if (sh == "ellipse") {
       th <- seq(0, 2 * pi, length.out = 48L)
       graphics::polygon(cx + bw * cos(th), cy + bh * sin(th), col = fl, border = bd, lwd = 1.5)
-    } else if (r == "determ") {
-      graphics::polygon(c(cx, cx + bw, cx, cx - bw), c(cy + bh, cy, cy - bh, cy),
-        col = fl, border = bd, lty = 2, lwd = 1.3)
-    } else if (r == "obs") {
+    } else if (sh %in% c("diamond", "hexagon")) {
+      xs <- if (sh == "diamond") c(0, 1, 0, -1) else c(-0.6, 0.6, 1, 0.6, -0.6, -1)
+      ys <- if (sh == "diamond") c(1, 0, -1, 0) else c(1, 1, 0, -1, -1, 0)
+      graphics::polygon(cx + bw * xs, cy + bh * ys, col = fl, border = bd, lty = if (sh == "diamond") 2 else 1, lwd = 1.3)
+    } else if (sh == "double") {
       graphics::rect(cx - bw, cy - bh, cx + bw, cy + bh, col = fl, border = bd, lwd = 2)
       graphics::rect(cx - bw * 0.90, cy - bh * 0.84, cx + bw * 0.90, cy + bh * 0.84,
         col = NA, border = bd, lwd = 0.8)
@@ -443,12 +482,13 @@ ir_plot <- function(x, view = c("plan", "dag", "moral"), engine = c("base", "Dia
   }
 
   # 圖例
-  present_roles <- unique(nodes$role)
+  first <- !duplicated(nodes$role)
+  present_roles <- nodes$role[first]
   if (length(present_roles) > 0L) {
     graphics::legend("bottom", horiz = TRUE, bty = "n", cex = 0.72,
       legend = present_roles,
-      pt.bg = unname(fill_pal[present_roles]),
-      col = unname(bord_pal[present_roles]),
+      pt.bg = st$fill[first],
+      col = st$border[first],
       pch = 22, pt.cex = 1.4, xpd = TRUE, inset = c(0, -0.04))
   }
   invisible(gd)

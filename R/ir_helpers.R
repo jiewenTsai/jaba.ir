@@ -292,9 +292,12 @@ check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_p
   affects_data <- vapply(loose, \(v) any(role[ir_latent_rows(ir, v)] == "latent"), logical(1))
   loose <- loose[affects_data]
   if (length(loose) > 0) {
-    stop(sprintf(paste0("jaba: %s has a prior in the BUGS code but is in no layer, so it would be held ",
-      "at its inits value. Put it in `fixed`, `random`, `sr` or `marginalize`, or pass it in `constants` ",
-      "if it is meant to be known"), paste(loose, collapse = ", ")), call. = FALSE)
+    # 帶類別與變數名稱：寫 DSL 的後端（jaba.torch）接住以後，改用 |> quadrature() 這些使用者看得到的詞重講一次
+    stop(structure(class = c("jaba_no_layer", "error", "condition"), list(
+      message = sprintf(paste0("jaba: %s has a prior in the BUGS code but is in no layer, so it would be held ",
+        "at its inits value. Put it in `fixed`, `random`, `sr` or `marginalize`, or pass it in `constants` ",
+        "if it is meant to be known"), paste(loose, collapse = ", ")),
+      call = NULL, vars = loose)))
   }
   rhs_only <- ir_undefined_reads(ir)
   rhs_var <- sub("\\[.*$", "", rhs_only)
