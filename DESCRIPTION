@@ -10,6 +10,7 @@ Description: Provides the embedded model DSL frontend, graph-level intermediate
 Depends:
     R (>= 4.4.0)
 Imports:
+    graphics,
     stats,
     utils
 Suggests:

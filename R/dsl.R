@@ -259,9 +259,13 @@ dsl_methods <- list(
   grid = list(latent = "grid", args = "nodes"),
   laplace = list(latent = "laplace", args = character()),
   enumerate = list(latent = "sum", args = character()),
+  variational = list(latent = "laplace", args = c("method", "q", "S")),
   vi = list(latent = "laplace", args = c("method", "q", "S")),
   latent = list(latent = "auto", args = character())
 )
+dsl_method_canonical <- function(name) {
+  if (identical(name, "variational")) "vi" else name
+}
 dsl_integrate_alias <- c(quadrature = "quadrature", grid = "grid", laplace = "laplace", sum = "enumerate")
 dsl_cut_args <- c("se", "draws", "feedback", "seed", "mode", "from")
 dsl_cut_se_choices <- c("auto", "corrected", "sandwich", "md", "naive")
@@ -294,7 +298,7 @@ dsl_method <- function(m, name, strict = TRUE) {
     takes <- if (length(spec$args) == 0L) "no arguments" else paste0(spec$args, " =", collapse = ", ")
     stop(sprintf("jaba_model: %s() takes %s", fn, takes), call. = FALSE)
   }
-  list(name = fn, args = args)
+  list(name = dsl_method_canonical(fn), args = args)
 }
 
 # 任意順序剝離可組合管線修飾子：fix / tie / ordered / cut / censor / method
@@ -389,7 +393,7 @@ dsl_parse_inference_spec <- function(spec, var) {
       stop(sprintf("jaba_model: unknown inference strategy `%s` for `%s`; choose from %s or \"fixed\"",
         spec, var, paste(names(dsl_methods), collapse = ", ")), call. = FALSE)
     }
-    return(list(name = spec, args = list()))
+    return(list(name = dsl_method_canonical(spec), args = list()))
   }
   if (is.list(spec) && length(spec) >= 1L) {
     nm <- names(spec) %||% rep("", length(spec))
@@ -417,7 +421,7 @@ dsl_parse_inference_spec <- function(spec, var) {
       takes <- if (length(allowed) == 0L) "no arguments" else paste0(allowed, " =", collapse = ", ")
       stop(sprintf("jaba_model: inference strategy %s for `%s` takes %s", strat, var, takes), call. = FALSE)
     }
-    return(list(name = strat, args = rest, evaluated = TRUE))
+    return(list(name = dsl_method_canonical(strat), args = rest, evaluated = TRUE))
   }
   stop(sprintf("jaba_model: invalid inference spec for `%s`", var), call. = FALSE)
 }
