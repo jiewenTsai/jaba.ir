@@ -195,7 +195,8 @@ test_that("generated Stan passes stanc and generated Python parses (when availab
       expect_null(attr(out, "status"), info = paste(nm, paste(out, collapse = "\n")))
     }
     if (nzchar(py)) {
-      f <- file.path(td, paste0(nm, ".py"))
+      # forward slashes: in a Python string the backslashes of a Windows path are escapes
+      f <- file.path(normalizePath(td, winslash = "/"), paste0(nm, ".py"))
       writeLines(jaba_to_pymc(cs[[nm]]$model, cs[[nm]]$data)$code, f)
       out <- suppressWarnings(system2(py, c("-c", shQuote(sprintf("import ast; ast.parse(open('%s').read())", f))),
         stdout = TRUE, stderr = TRUE))

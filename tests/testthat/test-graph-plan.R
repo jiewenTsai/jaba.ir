@@ -306,5 +306,6 @@ test_that("ir_graph_plan scales O(#decls) on a 1,000,000-row model", {
   dt <- proc.time()[["elapsed"]] - t0
   expect_equal(gp_1m$elim_tree$kind, "independent_1d")
   expect_equal(gp_1m$elim_tree$n_units, N)
-  expect_lt(dt, 2.0)
+  # 0.7 s on Apple M4, 2.6 s on a GitHub runner; an R loop over the rows would take far longer than the limit
+  expect_lt(dt, 10)
 })
