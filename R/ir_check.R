@@ -162,7 +162,6 @@ ir_check_scalar_rows <- function(ir) {
   invisible(TRUE)
 }
 
-# 列層級的圖與宣告一致
 # 模型定義了一部分的未知變數：讀到沒有任何敘述定義、inits 也沒有給值的元素就停
 ir_check_defined <- function(ir, inits = list()) {
   for (v in names(ir$def)) {
@@ -180,6 +179,7 @@ ir_check_defined <- function(ir, inits = list()) {
   invisible(TRUE)
 }
 
+# 列層級的圖與宣告一致
 ir_check_graph <- function(ir) {
   fail <- function(...) stop("jaba.ir: the IR is damaged: ", sprintf(...), call. = FALSE)
   need <- c("decls", "vars", "order", "gid0", "def", "reads", "edges", "row_decl", "row_stoch", "row_obs")
