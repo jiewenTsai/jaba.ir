@@ -24,11 +24,14 @@ Status: under development. The interface may still change, the package is not on
   - `multi_normal(mu, sd = s, corr = R)`: direct covariance construction from `lkj_corr()` and SD vectors.
   - PyMC-style named dimensions and `coords` (`dim = c("person", "item")` or `dim = c(person = N, item = J)`) with named-axis 2D/3D broadcasting.
   - 3D parameter arrays (`cut[item, , group]`), multi-variable `enumerate()` (Multilevel LCA), and first-order discrete Markov chains `markov(init, trans, dim = c(N, T)) |> enumerate()` (LTA / HMM).
+- **Smooth curves of a covariate (`smooth_basis()`, `smooth_curve()`)**
+  - `smooth_basis(age)` gives two pieces of data, a straight line and bends. In the model the curve is `slope * line + wiggle %*% w` with `w ~ normal(0, curve_sd, dim = K) |> laplace()`, and the data decide how much it bends.
+  - `smooth_curve(fit, basis)` gives the curve with its band, for fits of `jaba`, `jaba.torch` and `jaba.rtmb`. See `?smooth_basis`.
 - **Model–Inference Decoupling**
   - Declare algorithm-agnostic latent variables with `|> latent()` and assign or switch strategies via `dsl_set_inference(model, ...)` or `dsl_translate(..., inference = list(...))`.
 - **Graph IR, Layer Planning & Static AST Lowering**
   - Topological sorting, SCC checks, unconstrained transforms (`identity`, `log`, `logit`, `simplex`, `ordered`, `pd`). The unused static sparse AST lowering (`ir_lower_*()`) was archived to `jaba.torch-legacy` in 0.2.1.
-  - Does not import `torch` or `RTMB` (imports only `graphics`, `stats` and `utils`; requires R >= 4.4.0). The few functions that evaluate log densities in R read the density and function tables of jaba.rtmb when that package is loaded.
+  - Does not import `torch` or `RTMB` (imports only `graphics`, `splines`, `stats` and `utils`; requires R >= 4.4.0). The few functions that evaluate log densities in R read the density and function tables of jaba.rtmb when that package is loaded.
 
 ## Installation
 

@@ -1,5 +1,10 @@
 # jaba.ir 0.6.0 (development)
 
+- New `smooth_basis()` and `smooth_curve()`: a smooth curve (P-spline) of an observed covariate, in the ordinary model
+  language. `smooth_basis(x)` makes the data `line` and `wiggle`, the model writes
+  `slope * line + wiggle %*% w` with `w ~ normal(0, curve_sd, dim = K) |> laplace()`, and `smooth_curve(fit, basis)`
+  gives the curve with its band. `by =` makes one curve per group. splines is a new import.
+
 Models that were computed wrong without a message now stop, or are computed right. Other models keep their results.
 
 - Functions that need the whole vector (`cumsum()`, `rev()`, `rank()`, `sort()`, `scale()`, `length()`, ...) were
