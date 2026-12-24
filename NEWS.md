@@ -2,6 +2,11 @@
 
 Models that were computed wrong without a message now stop, or are computed right. Other models keep their results.
 
+- `ifelse(g == 1, t1, t2)` between two vectors in a vector argument (steps, cutpoints, logits, a mean vector) took the
+  first element of the chosen vector for all categories, or stopped with an unclear message. It is now computed
+  element by element. `max(t1, t2)` there is one number: it stops and names `pmax()`.
+- In a vector argument, data with one value per row and data with one value per category (`x * v`) were combined over
+  the whole data set, not within each row.
 - Functions that need the whole vector (`cumsum()`, `rev()`, `rank()`, `sort()`, `scale()`, `length()`, ...) were
   applied row by row and gave other numbers. On data only they are now computed once from the complete data. On a
   parameter they stop. `softmax()` stops: use `categorical(logit = )`. Your own functions keep working when they

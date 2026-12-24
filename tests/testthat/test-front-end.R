@@ -286,3 +286,69 @@ test_that("indices are checked against the variable, with names", {
   expect_error(mk(c(-1L, 2L, 3L)), "is -1")
   expect_no_error(mk(c(3L, 1L, 3L)))
 })
+
+test_that("ifelse() between two vectors in a vector argument works element by element", {
+  d <- list(y = c(1L, 3L, 2L, 3L, 2L, 1L), g = rep(1:2, 3), z = c(0.2, -0.4, 1, 0.3, -1.2, 0.5), n = 6L, D = 2L,
+    v1 = c(0.5, 1.5), v2 = c(-1, 0.7))
+  d$Y <- cbind(d$z, rev(d$z))
+  pcm <- function(eta, st) {
+    z <- cbind(0, eta - st[, 1], 2 * eta - st[, 1] - st[, 2])
+    sum(z[cbind(1:6, d$y)] - log(rowSums(exp(z))))
+  }
+  v <- list(t1 = c(-0.3, 0.8), t2 = c(0.4, -1.1))
+  st <- rbind(v$t1, v$t2)[d$g, ]
+  prior <- sum(dnorm(unlist(v), 0, 2, log = TRUE))
+  for (e in c("ifelse(g == 1, t1, t2)", "ifelse(g == 2, t2, t1)", "ifelse(no = t2, yes = t1, test = g == 1)",
+    "ifelse(g - 2, t1, t2)", "ifelse(3 * (g - 1), t2, t1)", "ifelse(!(g == 2), t1, t2)")) {
+    m <- eval(substitute(jaba_model({
+      t1 ~ normal(0, 2, dim = D)
+      t2 ~ normal(0, 2, dim = D)
+      y ~ partial_credit(z, S, observed = TRUE)
+    }), list(S = str2lang(e))))
+    expect_equal(lj(m, d, v), prior + pcm(d$z, st), info = e)
+  }
+  # 一邊是數；巢狀
+  m <- jaba_model({
+    t1 ~ normal(0, 2, dim = D)
+    t2 ~ normal(0, 2, dim = D)
+    y ~ partial_credit(z, ifelse(g == 1, t1, ifelse(z > 0, t2, 0)), observed = TRUE)
+  })
+  st0 <- st
+  st0[d$g == 2 & d$z <= 0, ] <- 0
+  expect_equal(lj(m, d, v), prior + pcm(d$z, st0))
+  # 平均向量
+  m <- jaba_model({
+    t1 ~ normal(0, 2, dim = D)
+    t2 ~ normal(0, 2, dim = D)
+    Y ~ multi_normal(ifelse(g == 1, t1, t2), cov = diag(2), observed = TRUE)
+  })
+  expect_equal(lj(m, d, v), prior + sum(dnorm(d$Y, st, 1, log = TRUE)))
+  # 兩個向量都是資料：不能在整份資料上算一次（那樣長度是列數）
+  m <- jaba_model({
+    b ~ normal(0, 1)
+    y ~ partial_credit(b, ifelse(g == 1, v1, v2), observed = TRUE)
+  })
+  expect_equal(lj(m, d, list(b = 0.3)), dnorm(0.3, log = TRUE) + pcm(rep(0.3, 6), rbind(d$v1, d$v2)[d$g, ]))
+  m <- jaba_model({
+    b ~ normal(0, 1)
+    y ~ partial_credit(b, z * v1, observed = TRUE)
+  })
+  expect_equal(lj(m, d, list(b = 0.3)), dnorm(0.3, log = TRUE) + pcm(rep(0.3, 6), outer(d$z, d$v1)))
+})
+
+test_that("max() of two vectors in a vector argument stops and names pmax()", {
+  d <- list(Y = matrix(c(0.2, 1, -1, 0.4, 0.9, -0.6), 3), D = 2L)
+  m <- function(e) eval(substitute(jaba_model({
+    t1 ~ normal(0, 2, dim = D)
+    t2 ~ normal(0, 2, dim = D)
+    Y ~ multi_normal(E, cov = diag(2), observed = TRUE)
+  }), list(E = str2lang(e))))
+  expect_error(dsl_translate(m("max(t1, t2)"), d), "one number per element. Write pmax")
+  expect_error(dsl_translate(m("min(t1, 0) + 1"), d), "Write pmin")
+  v <- list(t1 = c(-0.3, 0.8), t2 = c(0.4, -1.1))
+  hand <- sum(dnorm(unlist(v), 0, 2, log = TRUE)) + sum(dnorm(d$Y, rep(pmax(v$t1, v$t2), each = 3), 1, log = TRUE))
+  expect_equal(lj(m("pmax(t1, t2)"), d, v), hand)
+  # 只有一個向量：整個向量的最大值
+  hand <- sum(dnorm(unlist(v), 0, 2, log = TRUE)) + sum(dnorm(d$Y, rep(v$t2 - max(v$t1), each = 3), 1, log = TRUE))
+  expect_equal(lj(m("t2 - max(t1)"), d, v), hand)
+})

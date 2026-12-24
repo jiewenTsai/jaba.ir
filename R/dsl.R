@@ -1115,7 +1115,8 @@ dsl_constant <- function(e, ctx, label) {
 # 向量引數 → list(expr, K)：支援 1D 名稱、2D 切片 v[rows, ] / v[, col]、3D 切片 v[item, , group]、或資料常數式
 dsl_vec_arg <- function(e, ctx, n, i, label, target_axis = NULL) {
   if (is.call(e) && !identical(e[[1]], as.name("["))) {
-    cn <- if (dsl_has_empty(e)) NULL else dsl_constant(e, ctx, label)
+    # 資料的長度不只一種（每列一個值的 x 乘上每類一個值的 v）：不能整個算一次，R 會循環補齊
+    cn <- if (dsl_has_empty(e) || dsl_mixed_lengths(e, ctx)) NULL else dsl_constant(e, ctx, label)
     if (is.null(cn)) return(dsl_vec_expr(e, ctx, n, i, label, target_axis))
     e <- cn
   }
@@ -1165,6 +1166,55 @@ dsl_vec_arg <- function(e, ctx, n, i, label, target_axis = NULL) {
   }
   stop(sprintf("jaba_model: write the vector `%s` as a name, a 2D/3D slice (e.g. v[rows, ] or v[item, , group]), or an expression of data only",
     label), call. = FALSE)
+}
+
+# 逐元素的部分有沒有兩種以上的長度（1 不算）
+dsl_mixed_lengths <- function(e, ctx) {
+  lens <- integer()
+  walk <- function(x) {
+    if (is.name(x)) {
+      d <- ctx$dims[[as.character(x)]]
+      if (length(d) == 1L && d > 1L) lens <<- c(lens, as.integer(d))
+    } else if (is.call(x) && !identical(x[[1]], as.name("[")) && !dsl_is_reducer(x) &&
+      as.character(x[[1]])[1] %in% dsl_elementwise) {
+      for (k in seq_along(x)[-1]) if (!dsl_is_empty(x[[k]])) walk(x[[k]])
+    }
+  }
+  walk(e)
+  length(unique(lens)) > 1L
+}
+
+# 翻好的式子（一列一個向量）裡，R 只給一個數的寫法：
+# - ifelse(一個數, 向量, 向量) 只回傳第一個元素：改寫成 test * yes + (1 - test) * no，逐元素算
+# - 兩個引數的 max()、min() 是全部元素的最大值：停下來
+dsl_vec_elementwise <- function(e, label) {
+  is_vec <- function(x) {
+    if (!is.call(x) || dsl_is_reducer(x)) return(FALSE)
+    if (identical(x[[1]], as.name("["))) return(any(vapply(as.list(x)[-(1:2)], dsl_is_range, logical(1))))
+    any(vapply(as.list(x)[-1], is_vec, logical(1)))
+  }
+  walk <- function(x) {
+    if (!is.call(x) || identical(x[[1]], as.name("[")) || dsl_is_reducer(x)) return(x)
+    for (k in seq_along(x)[-1]) x[[k]] <- walk(x[[k]])
+    fn <- if (is.name(x[[1]])) as.character(x[[1]]) else ""
+    if (fn %in% c("max", "min") && is_vec(x)) {
+      stop(sprintf("jaba_model: `%s()` in the vector `%s` gives one number, not one number per element. Write p%s(...): %s",
+        fn, label, fn, deparse1(x)), call. = FALSE)
+    }
+    if (fn == "ifelse" && is_vec(x)) {
+      a <- as.list(match.call(ifelse, x))[-1]
+      if (length(a) == 3L && !is_vec(a$test)) {
+        p <- \(z) call("(", z)
+        # test 是數（0 是假，其他是真），不是比較式：先變成 0 或 1
+        while (is.call(a$test) && identical(a$test[[1]], as.name("("))) a$test <- a$test[[2]]
+        is_logic <- is.call(a$test) && as.character(a$test[[1]])[1] %in% c("==", "!=", "<", ">", "<=", ">=", "&", "|", "!")
+        if (!is_logic) a$test <- call("!=", p(a$test), 0)
+        return(p(call("+", call("*", p(a$test), p(a$yes)), call("*", p(call("-", 1, p(a$test))), p(a$no)))))
+      }
+    }
+    x
+  }
+  walk(e)
 }
 
 # 向量的式子（a[item, ] * theta[person] + c[item, ] 或 exp(log_s)）
@@ -1281,7 +1331,7 @@ dsl_vec_expr <- function(e, ctx, n, i, label, target_axis = NULL) {
     stop(sprintf("jaba_model: the slices in the vector `%s` have different lengths (%s)", label, paste(unique(K), collapse = ", ")),
       call. = FALSE)
   }
-  list(expr = res$expr, K = K[1])
+  list(expr = dsl_vec_elementwise(res$expr, label), K = K[1])
 }
 
 # 矩陣引數 → list(expr, K)：K × K 的名稱、3D 切片 M[, , g]、或只用到資料的式子
