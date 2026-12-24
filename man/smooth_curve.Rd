@@ -26,35 +26,35 @@ smooth_curve(
 )
 }
 \arguments{
-\item{fit}{A fit from `cond_ecm()` or `cond_gibbs()` (package jaba), a
-matrix of draws whose column names are the parameters (`slope`, `w[1]`,
-...), or a list with `estimate` (a named vector) and `vcov` (its
+\item{fit}{A fit from \code{cond_ecm()} or \code{cond_gibbs()} (package jaba), a
+matrix of draws whose column names are the parameters (\code{slope}, \code{w[1]},
+...), or a list with \code{estimate} (a named vector) and \code{vcov} (its
 covariance matrix, in the same order).}
 
-\item{basis}{The [smooth_basis()] of this curve.}
+\item{basis}{The \code{\link[=smooth_basis]{smooth_basis()}} of this curve.}
 
 \item{slope, w}{Names of the slope and of the weights in the model.}
 
-\item{at}{Values of `x`; by default 101 points over the range of the basis.}
+\item{at}{Values of \code{x}; by default 101 points over the range of the basis.}
 
 \item{level}{Probability of the interval.}
 
 \item{...}{Not used.}
 }
 \value{
-A data frame with `x`, `by` (only with groups; every group at every
-  `x`), `curve`, `se`, `lower` and `upper`. From draws these are the mean,
-  the SD and quantiles of the curve; otherwise the estimate, its standard
-  error and a normal interval.
+A data frame with \code{x}, \code{by} (only with groups; every group at every
+\code{x}), \code{curve}, \code{se}, \code{lower} and \code{upper}. From draws these are the mean,
+the SD and quantiles of the curve; otherwise the estimate, its standard
+error and a normal interval.
 }
 \description{
-`smooth_curve()` puts the estimated slope and weights back on the axis of
-the covariate: `slope * line + wiggle %*% w`, with a standard error and
+\code{smooth_curve()} puts the estimated slope and weights back on the axis of
+the covariate: \code{slope * line + wiggle \%*\% w}, with a standard error and
 an interval at every point. The curve has mean 0 over the units of the data.
-A level of the model (`level`, or item parameters) is not included.
+A level of the model (\code{level}, or item parameters) is not included.
 }
 \details{
-The band contains the uncertainty of `curve_sd` too. When `curve_sd` is
+The band contains the uncertainty of \code{curve_sd} too. When \code{curve_sd} is
 estimated as 0, the curve is a straight line and the band ignores that a
 bend is possible.
 }

@@ -35,7 +35,14 @@
 #'   In an item response model the item parameters hold the level.
 #' * Give one value of `x` per unit that the curve belongs to: one age per
 #'   person for a curve on ability, not one per response.
-#' * With few binary responses per bend use `cond_gibbs()` of the package jaba.
+#' * With few data per bend use `cond_gibbs()` of the package jaba. This holds
+#'   for small samples of any kind, not only for binary responses. The prior
+#'   and the mode both pull `curve_sd` down when the data say little about
+#'   it, and the band is then too narrow. For a wave of 3 periods the 95%
+#'   band of `cond_ecm()` contained the curve 63% of the time with 30 normal
+#'   responses (`cond_gibbs()`: 77%), and 96% with 300. In small samples also
+#'   fit again with a larger starting value of `curve_sd` (`init`) and
+#'   compare the objective: there can be two maxima.
 #'
 #' @section The size of `k`:
 #' `k` is an upper limit for how much the curve can bend, not the amount. 20
@@ -64,6 +71,20 @@
 #' Without a level per group, the difference in level is pushed into the
 #' curves. `line` and `wiggle` are centred over all units together, so the
 #' curve of one group need not have mean 0 in that group.
+#'
+#' @section Several measurements per person:
+#' For a growth curve add an effect per person to the curve. With one row of
+#' `line` and `wiggle` per occasion:
+#'
+#' ```
+#' u_sd     ~ gamma(2, 2)
+#' u        ~ normal(0, u_sd, dim = N) |> laplace()
+#' theta    ~ normal(u[person] + curve, 1, dim = O) |> quadrature()
+#' ```
+#'
+#' `cond_ecm()` integrates `u` out together with `w`. Without `laplace()`,
+#' `u_sd` goes to 0. With more than about 100 persons `cond_gibbs()` is much
+#' faster.
 #'
 #' @section Estimates of the SD:
 #' `cond_ecm()` (jaba) and jaba.torch give the mode of `curve_sd`, jaba.rtmb
@@ -126,9 +147,13 @@
 #' @export
 smooth_basis <- function(x, k = 20, range = NULL, by = NULL) {
   fail <- function(...) stop("smooth_basis: ", sprintf(...), call. = FALSE)
+  if (inherits(x, c("Date", "POSIXt", "difftime"))) fail("`x` is a %s. Give numbers: smooth_basis(as.numeric(x))", class(x)[1])
   if (!is.numeric(x)) fail("`x` must be numeric. For categories write one parameter per level: b[group]")
   bad <- which(!is.finite(x))
-  if (length(bad) > 0) fail("%d of the %d values of `x` are missing or infinite (first at position %d)", length(bad), length(x), bad[1])
+  if (length(bad) > 0) {
+    fail(paste("%d of the %d values of `x` are missing or infinite (first at position %d). Leave these units out of all the data,",
+      "number the other units again from 1, and make the basis from them"), length(bad), length(x), bad[1])
+  }
   x <- as.numeric(x)
   m <- length(unique(x))
   if (m < 4) {
@@ -137,13 +162,16 @@ smooth_basis <- function(x, k = 20, range = NULL, by = NULL) {
   if (!is.numeric(k) || length(k) != 1 || !is.finite(k) || k != round(k) || k < 5) fail("`k` must be one whole number, 5 or more")
   seen <- base::range(x)
   if (is.null(range)) range <- seen
-  if (!is.numeric(range) || length(range) != 2 || !all(is.finite(range)) || min(range) > seen[1] || max(range) < seen[2]) {
-    fail("`range` must be two numbers that contain all of `x` (%s to %s)", format(seen[1]), format(seen[2]))
+  # 照抄印出來的範圍（四捨五入過）也可以
+  slack <- 1e-6 * diff(seen)
+  if (!is.numeric(range) || length(range) != 2 || !all(is.finite(range)) || min(range) > seen[1] + slack || max(range) < seen[2] - slack) {
+    fail("`range` must be two numbers that contain all of `x` (%s to %s)", smooth_number(seen[1], seen), smooth_number(seen[2], seen))
   }
+  range <- base::range(range, seen)
   if (!is.null(by)) {
     if (length(by) != length(x)) fail("`by` has %d values and `x` has %d", length(by), length(x))
     if (!is.numeric(by) || anyNA(by) || !setequal(by, seq_len(max(1, by)))) {
-      fail("`by` must be whole numbers 1, 2, ... without missing values")
+      fail("`by` must be whole numbers 1, 2, ... without missing values. For labels use by = as.integer(factor(group))")
     }
   }
   lim <- sort(as.numeric(range))
@@ -167,6 +195,11 @@ smooth_basis <- function(x, k = 20, range = NULL, by = NULL) {
   structure(c(out, b, list(n = length(x))), class = "smooth_basis")
 }
 
+# 印出範圍裡的數字：位數夠多，照抄回來的誤差不到範圍的百萬分之一
+smooth_number <- function(v, lim) {
+  format(v, digits = min(15, max(7, 7 + ceiling(log10(max(abs(lim)) / diff(lim))))))
+}
+
 # 在 x 上的 line 與 wiggle。分組時每組佔 k - 2 欄，別組的欄是 0
 smooth_columns <- function(b, x, by = NULL) {
   L <- cbind(1, (x - b$centre) / b$scale)
@@ -184,19 +217,23 @@ smooth_columns <- function(b, x, by = NULL) {
 #' @export
 predict.smooth_basis <- function(object, newx, by = NULL, ...) {
   fail <- function(...) stop("smooth_basis: ", sprintf(...), call. = FALSE)
-  if (!is.numeric(newx) || anyNA(newx)) fail("the new `x` must be numbers without missing values")
+  if (!is.numeric(newx) || length(newx) == 0 || !all(is.finite(newx))) {
+    fail("the new `x` must be one or more finite numbers, without missing values")
+  }
   lim <- object$range
-  out <- newx[newx < lim[1] | newx > lim[2]]
+  slack <- 1e-6 * diff(lim)
+  out <- newx[newx < lim[1] - slack | newx > lim[2] + slack]
   if (length(out) > 0) {
     # 建議的範圍往外取整，照抄就能用
     need <- base::range(lim, newx)
     unit <- 10^(floor(log10(diff(need))) - 2)
     need <- signif(c(floor(need[1] / unit + 1e-9), ceiling(need[2] / unit - 1e-9)) * unit, 10)
     fail("the curve is defined from %s to %s, and %s is outside. Make the basis with range = c(%s, %s) and fit again",
-      format(lim[1]), format(lim[2]), format(out[1]), format(need[1]), format(need[2]))
+      smooth_number(lim[1], lim), smooth_number(lim[2], lim), smooth_number(out[1], lim), format(need[1], digits = 10),
+      format(need[2], digits = 10))
   }
   if (is.null(object$G)) return(smooth_columns(object, as.numeric(newx)))
-  if (is.null(by) || !length(by) %in% c(1L, length(newx)) || !all(by %in% seq_len(object$G))) {
+  if (!is.numeric(by) || !length(by) %in% c(1L, length(newx)) || !all(by %in% seq_len(object$G))) {
     fail("this basis has one curve per group. Give `by`: the group of every new `x`, from 1 to %d", object$G)
   }
   smooth_columns(object, as.numeric(newx), rep_len(by, length(newx)))
@@ -204,8 +241,8 @@ predict.smooth_basis <- function(object, newx, by = NULL, ...) {
 
 #' @export
 print.smooth_basis <- function(x, ...) {
-  cat(sprintf("smooth basis: %d values from %s to %s, %s1 line + %d wiggle columns\n", x$n, format(x$range[1]), format(x$range[2]),
-    if (is.null(x$G)) "" else sprintf("%d curves, ", x$G), x$K))
+  cat(sprintf("smooth basis: %d values from %s to %s, %s1 line + %d wiggle columns\n", x$n,
+    smooth_number(x$range[1], x$range), smooth_number(x$range[2], x$range), if (is.null(x$G)) "" else sprintf("%d curves, ", x$G), x$K))
   invisible(x)
 }
 

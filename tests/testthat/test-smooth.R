@@ -159,3 +159,59 @@ test_that("smooth_curve() says what is wrong", {
   expect_error(smooth_curve(M, smooth_basis(6:18, k = 12), at = 20), "20 is outside", fixed = TRUE)
   expect_error(smooth_curve(1:3, b), "matrix of draws")
 })
+
+test_that("the printed range can be copied, and other input says what to do", {
+  set.seed(2)
+  x <- runif(50, 6, 18)
+  b <- smooth_basis(x)
+  shown <- as.numeric(regmatches(out <- capture.output(print(b)), gregexpr("[0-9]+[.][0-9]+", out))[[1]])
+  expect_equal(dim(predict(b, shown)$wiggle), c(2, 18))
+  expect_equal(smooth_basis(x, range = shown)$range, range(x), tolerance = 1e-6)
+  # 大數字也一樣（位數不夠的話，誤差會比範圍還大）
+  big <- smooth_basis(1.7e9 + x)
+  shown <- as.numeric(regmatches(out <- capture.output(print(big)), gregexpr("[0-9]{6,}[.]?[0-9]*", out))[[1]])
+  expect_equal(nrow(predict(big, shown)$wiggle), 2)
+  for (bad in list(Inf, numeric(0), c(7, NA), "7")) expect_error(predict(b, bad), "one or more finite numbers", fixed = TRUE)
+  M <- matrix(0, 2, 19, dimnames = list(NULL, c("slope", sprintf("w[%d]", 1:18))))
+  expect_error(smooth_curve(M, b, at = Inf), "finite numbers", fixed = TRUE)
+  expect_error(smooth_basis(as.Date("2020-01-01") + 1:9), "`x` is a Date. Give numbers: smooth_basis(as.numeric(x))", fixed = TRUE)
+  expect_error(smooth_basis(c(x, NA)), "Leave these units out of all the data", fixed = TRUE)
+  expect_error(smooth_basis(1:9, by = factor(rep(c("a", "b", "c"), 3))), "as.integer(factor(group))", fixed = TRUE)
+  g <- smooth_basis(x, by = rep(1:2, 25))
+  expect_error(predict(g, c(7, 8), by = c("1", "2")), "Give `by`", fixed = TRUE)
+})
+
+test_that("a vector with one value per row, read by an index of the units, gives a warning", {
+  set.seed(3)
+  person <- sample(rep(1:20, 5))
+  age <- runif(20, 6, 18)
+  code <- jaba_model({
+    slope ~ normal(0, 1)
+    s ~ gamma(2, 2)
+    w ~ normal(0, s, dim = K)
+    curve <- slope * line + wiggle %*% w
+    y ~ normal(curve[person], 1, observed = TRUE)
+  })
+  dat <- \(x) {
+    b <- smooth_basis(x, k = 6)
+    list(y = rnorm(100), person = person, line = b$line, wiggle = b$wiggle, K = b$K)
+  }
+  expect_silent(dsl_translate(code, dat(age)))
+  expect_warning(dsl_translate(code, dat(age[person])),
+    "`curve` has 100 values, one per row of `person`, but `curve[person]` reads only the first 20. Give one value per `person` (20 values)", fixed = TRUE)
+  # 前一列的值是合理的寫法
+  lag <- jaba_model({
+    r ~ normal(0, 1)
+    mu <- r * x
+    y ~ normal(mu[prev], 1, observed = TRUE)
+  })
+  expect_silent(dsl_translate(lag, list(x = rnorm(10), y = rnorm(10), prev = c(1, 1:9))))
+})
+
+test_that("the help pages keep the model text", {
+  skip_if_not(file.exists("../../man/smooth_basis.Rd"))
+  text <- paste(capture.output(tools::Rd2txt("../../man/smooth_basis.Rd", options = list(underline_titles = FALSE))), collapse = "\n")
+  expect_match(text, "slope * line + wiggle %*% w", fixed = TRUE)
+  expect_match(text, "curve   <- level[group] + slope[group] * line + wiggle %*% w", fixed = TRUE)
+  expect_no_match(text, "`", fixed = TRUE)
+})

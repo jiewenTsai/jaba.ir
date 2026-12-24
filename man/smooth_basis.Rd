@@ -14,95 +14,117 @@ smooth_basis(x, k = 20, range = NULL, by = NULL)
 
 \item{k}{Number of B-splines, a whole number of 5 or more.}
 
-\item{range}{Two numbers that contain all of `x`. The curve is defined
-there. By default the range of `x`.}
+\item{range}{Two numbers that contain all of \code{x}. The curve is defined
+there. By default the range of \code{x}.}
 
-\item{by}{Optional group 1, 2, ..., G of every value of `x`: one curve per
+\item{by}{Optional group 1, 2, ..., G of every value of \code{x}: one curve per
 group.}
 
-\item{object, basis}{Output of `smooth_basis()`.}
+\item{object, basis}{Output of \code{smooth_basis()}.}
 
-\item{newx}{New values of `x`, inside `range`.}
+\item{newx}{New values of \code{x}, inside \code{range}.}
 
 \item{...}{Not used.}
 }
 \value{
-`smooth_basis()` gives an object with `line` (`(x - mean) / sd`),
-  `wiggle` (a matrix with one row per value of `x` and `K` columns), `K`,
-  with `by` also `curve_id` (the group of each column), and what is needed
-  for new `x`. `predict()` gives a list with `line` and `wiggle`.
+\code{smooth_basis()} gives an object with \code{line} (\code{(x - mean) / sd}),
+\code{wiggle} (a matrix with one row per value of \code{x} and \code{K} columns), \code{K},
+with \code{by} also \code{curve_id} (the group of each column), and what is needed
+for new \code{x}. \code{predict()} gives a list with \code{line} and \code{wiggle}.
 }
 \description{
-`smooth_basis()` makes the data for a smooth curve of an observed covariate
+\code{smooth_basis()} makes the data for a smooth curve of an observed covariate
 (age, time, position). The curve is a straight line plus bends:
-`slope * line + wiggle %*% w`. The bends have the prior
-`w ~ normal(0, curve_sd, dim = K)`, and `curve_sd` is learned from the data,
+\code{slope * line + wiggle \%*\% w}. The bends have the prior
+\code{w ~ normal(0, curve_sd, dim = K)}, and \code{curve_sd} is learned from the data,
 so the data decide how much the curve bends. This is a P-spline (cubic
 B-splines with a penalty on the second differences of the weights).
 }
 \section{How to write the model}{
 
 Four lines make the curve: slope, SD, weights, curve. See the examples.
-
-* `curve_sd` is the typical distance of the curve from a straight line, in
-  the unit of the curve.
-* `curve_sd ~ gamma(2, 2)` is for logits, for an ability with SD 1, or for
-  log time. If the curve is in another unit, use `gamma(2, 2 / S)`, where
-  `S` is the SD of the response. For a response with mean `M` and SD `S`:
-  `level ~ normal(M, 5 * S)`, `slope ~ normal(0, S)`,
-  `curve_sd ~ gamma(2, 2 / S)`, `sigma ~ half_normal(S)`.
-* `gamma(2, 2)` never gives exactly 0, so a true straight line keeps a
-  little bend. To test linearity, compare the models with and without `w`.
-  With `half_normal(1)` the estimate can be exactly 0.
-* `|> laplace()` says that the weights are integrated out before the other
-  parameters are estimated. Without it, `w` and `curve_sd` are estimated
-  together, and `curve_sd` is then too small or 0. A Gibbs sampler draws
-  the weights with or without it.
-* The curve has mean 0 over the values of `x`. Give the response a `level`.
-  In an item response model the item parameters hold the level.
-* Give one value of `x` per unit that the curve belongs to: one age per
-  person for a curve on ability, not one per response.
-* With few binary responses per bend use `cond_gibbs()` of the package jaba.
+\itemize{
+\item \code{curve_sd} is the typical distance of the curve from a straight line, in
+the unit of the curve.
+\item \code{curve_sd ~ gamma(2, 2)} is for logits, for an ability with SD 1, or for
+log time. If the curve is in another unit, use \code{gamma(2, 2 / S)}, where
+\code{S} is the SD of the response. For a response with mean \code{M} and SD \code{S}:
+\code{level ~ normal(M, 5 * S)}, \code{slope ~ normal(0, S)},
+\code{curve_sd ~ gamma(2, 2 / S)}, \code{sigma ~ half_normal(S)}.
+\item \code{gamma(2, 2)} never gives exactly 0, so a true straight line keeps a
+little bend. To test linearity, compare the models with and without \code{w}.
+With \code{half_normal(1)} the estimate can be exactly 0.
+\item \verb{|> laplace()} says that the weights are integrated out before the other
+parameters are estimated. Without it, \code{w} and \code{curve_sd} are estimated
+together, and \code{curve_sd} is then too small or 0. A Gibbs sampler draws
+the weights with or without it.
+\item The curve has mean 0 over the values of \code{x}. Give the response a \code{level}.
+In an item response model the item parameters hold the level.
+\item Give one value of \code{x} per unit that the curve belongs to: one age per
+person for a curve on ability, not one per response.
+\item With few data per bend use \code{cond_gibbs()} of the package jaba. This holds
+for small samples of any kind, not only for binary responses. The prior
+and the mode both pull \code{curve_sd} down when the data say little about
+it, and the band is then too narrow. For a wave of 3 periods the 95\%
+band of \code{cond_ecm()} contained the curve 63\% of the time with 30 normal
+responses (\code{cond_gibbs()}: 77\%), and 96\% with 300. In small samples also
+fit again with a larger starting value of \code{curve_sd} (\code{init}) and
+compare the objective: there can be two maxima.
+}
 }
 
-\section{The size of `k`}{
+\section{The size of \code{k}}{
 
-`k` is an upper limit for how much the curve can bend, not the amount. 20
+\code{k} is an upper limit for how much the curve can bend, not the amount. 20
 is enough for about 4 periods of a wave. Raise it when the data support
-more. The same `x` twice is no problem. For a covariate with few levels and
-many rows, make the basis of the levels and write `curve[level]`.
+more. The same \code{x} twice is no problem. For a covariate with few levels and
+many rows, make the basis of the levels and write \code{curve[level]}.
 }
 
-\section{New values of `x`}{
+\section{New values of \code{x}}{
 
-The curve is defined on `range`. `predict()` and `smooth_curve()` stop
+The curve is defined on \code{range}. \code{predict()} and \code{smooth_curve()} stop
 outside it. To see the curve further out, make the basis with a wider
-`range` and fit again. The band then gets wider where there are no data.
+\code{range} and fit again. The band then gets wider where there are no data.
 }
 
 \section{One curve per group}{
 
-`by` gives every group its own weights. The data also need
-`curve_id = basis$curve_id`, the group of each unit and the number of
-groups `G`:
+\code{by} gives every group its own weights. The data also need
+\code{curve_id = basis$curve_id}, the group of each unit and the number of
+groups \code{G}:
 
-```
-level    ~ normal(0, 5, dim = G)
+\if{html}{\out{<div class="sourceCode">}}\preformatted{level    ~ normal(0, 5, dim = G)
 slope    ~ normal(0, 1, dim = G)
 curve_sd ~ gamma(2, 2, dim = G)          # or one curve_sd for all groups
 w        ~ normal(0, curve_sd[curve_id], dim = K) |> laplace()
-curve   <- level[group] + slope[group] * line + wiggle %*% w
-```
+curve   <- level[group] + slope[group] * line + wiggle \%*\% w
+}\if{html}{\out{</div>}}
 
 Without a level per group, the difference in level is pushed into the
-curves. `line` and `wiggle` are centred over all units together, so the
+curves. \code{line} and \code{wiggle} are centred over all units together, so the
 curve of one group need not have mean 0 in that group.
+}
+
+\section{Several measurements per person}{
+
+For a growth curve add an effect per person to the curve. With one row of
+\code{line} and \code{wiggle} per occasion:
+
+\if{html}{\out{<div class="sourceCode">}}\preformatted{u_sd     ~ gamma(2, 2)
+u        ~ normal(0, u_sd, dim = N) |> laplace()
+theta    ~ normal(u[person] + curve, 1, dim = O) |> quadrature()
+}\if{html}{\out{</div>}}
+
+\code{cond_ecm()} integrates \code{u} out together with \code{w}. Without \code{laplace()},
+\code{u_sd} goes to 0. With more than about 100 persons \code{cond_gibbs()} is much
+faster.
 }
 
 \section{Estimates of the SD}{
 
-`cond_ecm()` (jaba) and jaba.torch give the mode of `curve_sd`, jaba.rtmb
-the mode on the log scale, `cond_gibbs()` the posterior mean. In the first
+\code{cond_ecm()} (jaba) and jaba.torch give the mode of \code{curve_sd}, jaba.rtmb
+the mode on the log scale, \code{cond_gibbs()} the posterior mean. In the first
 example these are 0.263, 0.263, 0.304 and a larger mean. The curves agree
 closely; the SDs do not have to.
 }
@@ -146,5 +168,5 @@ m2 <- jaba_model({
 }
 \references{
 Eilers, P. H. C., and Marx, B. D. (1996). Flexible smoothing with B-splines
-and penalties. *Statistical Science*, 11(2), 89-121.
+and penalties. \emph{Statistical Science}, 11(2), 89-121.
 }
