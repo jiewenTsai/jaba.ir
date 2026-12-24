@@ -782,8 +782,8 @@ test_that("Audit P0-6, P1-3, P1-7, P2-1, P2-2: markov() time_label, self-loop, i
     y[1] ~ dbern(prob = ilogit(eta[z[1]]))
     y[2] ~ dbern(prob = ilogit(eta[z[2]]))
   })
-  ir_self <- ir_compile(code_self, dat_1step, inits = list(eta = c(-1, 1)))
-  expect_error(ir_layer(ir_self, dat_1step, fixed = "eta", marginalize = "z", bayes = TRUE), "self-loop")
+  # ir_compile() 就停（以前要到 ir_layer() 才發現）
+  expect_error(ir_compile(code_self, dat_1step, inits = list(eta = c(-1, 1))), "`z\\[2\\]` depends on itself")
 
   # P2-2: learnable time-varying 3D dirichlet transition array P ~ dirichlet(alpha, dim = c(T - 1, K))
   N <- 3L; T_len <- 3L; K <- 2L

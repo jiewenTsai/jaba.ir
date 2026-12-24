@@ -1,0 +1,316 @@
+# 前端的檢查：敘述是一列一列算的，所以式子裡只能有逐元素的函數，加上真的支援的列內彙總函數。
+# 看不懂或會改變意思的寫法在這裡停下來，不交給引擎猜。
+
+# 逐元素的函數（每列一個數進、一個數出）。引擎不一定每個都有；沒有的由引擎自己報錯
+dsl_elementwise <- c(
+  "+", "-", "*", "/", "^", "(", "%%", "%/%", "==", "!=", "<", "<=", ">", ">=", "&", "|", "!", "xor",
+  "exp", "expm1", "log", "log1p", "log2", "log10", "sqrt", "abs", "sign", "floor", "ceiling", "round", "trunc", "signif",
+  "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+  "sinpi", "cospi", "tanpi", "gamma", "lgamma", "digamma", "trigamma", "beta", "lbeta", "choose", "lchoose",
+  "factorial", "lfactorial", "besselI", "besselJ", "besselK", "besselY",
+  "ifelse", "pmin", "pmax", "is.na", "as.numeric", "as.double", "as.integer",
+  "ilogit", "expit", "logit", "iprobit", "phi", "probit", "icloglog", "cloglog", "pow", "equals", "step", "logfact",
+  "loggam", "stukel", "log_mix", "log_mix_k",
+  # R 的密度、分布與分量函數
+  as.vector(outer(c("d", "p", "q"), c("norm", "lnorm", "gamma", "beta", "exp", "t", "logis", "nbinom", "binom", "pois",
+    "unif", "weibull", "chisq", "cauchy", "f", "geom"), paste0))
+)
+
+# 連結函數與 R 分布函數的引數順序（dsl_rename_funs() 用；exp() 之類只收一個引數）
+dsl_link_args <- list(
+  pnorm = c("q", "mean", "sd", "lower.tail", "log.p"),
+  plogis = c("q", "location", "scale", "lower.tail", "log.p"),
+  qnorm = c("p", "mean", "sd", "lower.tail", "log.p"),
+  qlogis = c("p", "location", "scale", "lower.tail", "log.p"),
+  log = c("x", "base")
+)
+dsl_one_arg <- c("exp", "expm1", "log1p", "log2", "log10", "sqrt", "abs", "sign", "floor", "ceiling", "lgamma", "digamma",
+  "trigamma", "tanh", "sinh", "cosh", "sin", "cos", "tan", "icloglog", "cloglog", "logfact", "loggam", "step")
+
+# 有額外引數的連結函數改寫成標準形式：pnorm(x, m, s) → phi((x - m) / s)，lower.tail = FALSE 變號，
+# qnorm(p, m, s) → m + s * probit(p)，log(x, base) → log(x) / log(base)。引數已經改寫過
+dsl_link_call <- function(e, fn) {
+  args <- as.list(e)[-1]
+  nm <- names(args) %||% rep("", length(args))
+  if (fn %in% dsl_one_arg) {
+    if (length(args) != 1L) {
+      stop(sprintf("jaba_model: `%s()` takes one argument in a model: %s", fn, deparse1(e)), call. = FALSE)
+    }
+    return(e)
+  }
+  canon <- dsl_fun_alias[fn]
+  form <- if (!is.na(canon)) names(dsl_fun_canonical)[match(canon, dsl_fun_canonical)] else fn
+  spec <- dsl_link_args[[form]]
+  if (is.null(spec)) return(e)
+  if (length(args) == 1L && nm[1] %in% c("", spec[1])) {
+    names(e) <- NULL
+    return(e)
+  }
+  bad <- setdiff(nm[nzchar(nm)], spec)
+  free <- setdiff(spec, nm)
+  if (length(bad) > 0L || anyDuplicated(nm[nzchar(nm)]) || sum(!nzchar(nm)) > length(free) || length(args) == 0L) {
+    stop(sprintf("jaba_model: `%s()` takes the arguments %s: %s", fn, paste(spec, collapse = ", "), deparse1(e)), call. = FALSE)
+  }
+  nm[!nzchar(nm)] <- free[seq_len(sum(!nzchar(nm)))]
+  names(args) <- nm
+  x <- args[[spec[1]]]
+  if (is.null(x)) stop(sprintf("jaba_model: `%s()` needs the argument %s: %s", fn, spec[1], deparse1(e)), call. = FALSE)
+  if (form == "log") return(call("/", call("log", x), call("log", args$base)))
+  flag <- function(a, default) {
+    v <- args[[a]]
+    if (is.null(v)) return(default)
+    if (!is.logical(v) || length(v) != 1L || is.na(v)) {
+      stop(sprintf("jaba_model: `%s` in `%s()` must be TRUE or FALSE: %s", a, fn, deparse1(e)), call. = FALSE)
+    }
+    v
+  }
+  if (flag("log.p", FALSE)) {
+    stop(sprintf("jaba_model: `log.p = TRUE` is not available in `%s()`; write log(%s(...)): %s", fn, form, deparse1(e)), call. = FALSE)
+  }
+  upper <- !flag("lower.tail", TRUE)
+  loc <- args[[spec[2]]]
+  scl <- args[[spec[3]]]
+  par <- function(v) if (is.call(v) && !identical(v[[1]], as.name("("))) call("(", v) else v
+  if (startsWith(form, "p")) {
+    if (!is.null(loc)) x <- call("-", par(x), par(loc))
+    if (!is.null(scl)) x <- call("/", par(x), par(scl))
+    if (upper) x <- call("-", par(x))
+    return(call(canon, x))
+  }
+  out <- call(canon, x)
+  if (!is.null(scl)) out <- call("*", par(scl), out)
+  if (upper) return(call("-", loc %||% 0, out))
+  if (is.null(loc)) out else call("+", par(loc), out)
+}
+
+# 只用到資料的式子的求值環境：資料，加上 IR 的函數（式子裡的 plogis 已改名成 ilogit）
+dsl_fold_env <- function(ctx) {
+  funs <- list2env(ir_builtin_funs, parent = parent.env(ctx$env))
+  list2env(as.list(ctx$env, all.names = TRUE), parent = funs)
+}
+
+# 使用者的函數：options(jaba.ir.custom_funs = )、jaba.rtmb 登記的、或模式所在環境裡的函數（R 內建套件的不算）
+dsl_user_fun <- function(fn, ctx) {
+  f <- getOption("jaba.ir.custom_funs", list())[[fn]]
+  if (is.null(f) && !fn %in% names(ir_builtin_funs)) f <- (jaba_table("fun") %||% list())[[fn]]
+  if (is.null(f) && is.environment(ctx$fun_env)) {
+    f <- get0(fn, envir = ctx$fun_env, mode = "function")
+    if (!is.null(f) && (is.primitive(f) || dsl_base_fun(f))) f <- NULL
+  }
+  f
+}
+dsl_base_fun <- function(f) {
+  e <- topenv(environment(f) %||% baseenv())
+  environmentName(e) %in% c("base", "stats", "utils", "methods", "graphics", "grDevices", "tools", "parallel")
+}
+
+# 使用者的函數是不是逐元素：同一組數一次給向量、一次一個一個給，結果要一樣。
+# 試不出來（報錯、或給一個數時回傳的不是一個數）就放行，由引擎決定
+dsl_probe_fun <- function(f, args) {
+  try1 <- function(vals) {
+    at <- function(j) lapply(vals, \(v) if (length(v) == 3L) v[j] else v)
+    res <- tryCatch(suppressWarnings(list(
+      each = lapply(1:3, \(j) do.call(f, at(j))),
+      full = do.call(f, vals)
+    )), error = function(err) NULL)
+    if (is.null(res)) return(TRUE)
+    ok1 <- all(vapply(res$each, \(v) is.numeric(v) && length(v) == 1L && is.finite(v), logical(1)))
+    if (!ok1) return(TRUE)
+    is.numeric(res$full) && length(res$full) == 3L &&
+      isTRUE(all.equal(as.vector(res$full), unlist(res$each), tolerance = 1e-8, check.attributes = FALSE))
+  }
+  mk <- function(base) {
+    k <- 0
+    lapply(args, \(a) {
+      if (!is.call(a) && !is.name(a)) return(a)
+      k <<- k + 1
+      base + (k - 1) * 0.05 * (base[1] < 1)
+    })
+  }
+  try1(mk(c(0.31, 0.62, 0.47))) && try1(mk(c(1, 3, 2)))
+}
+
+# 檢查式子裡的函數，回傳改寫後的式子。
+# - 逐元素的函數與彙總函數：往裡面檢查
+# - 其他函數（cumsum、rev、sort ……）只用到資料時，照 R 的意思在整份資料上算一次，換成常數
+# - 其他函數用到模式裡的量：停下來，說明怎麼寫
+# in_red：在彙總函數裡（名稱是整個向量）；in_idx：在 [ ] 裡
+dsl_check_funs <- function(e, ctx, where, in_red = FALSE, in_idx = FALSE) {
+  if (!is.call(e)) return(e)
+  walk <- function(x, red = in_red, idx = in_idx) if (dsl_is_empty(x)) x else dsl_check_funs(x, ctx, where, red, idx)
+  head <- e[[1]]
+  user <- NULL
+  if (is.call(head) && as.character(head[[1]]) %in% c("::", ":::")) {
+    fn <- as.character(head[[3]])
+    user <- tryCatch(eval(head, baseenv()), error = function(err) {
+      stop(sprintf("jaba_model: cannot find `%s` in `%s`", deparse1(head), where), call. = FALSE)
+    })
+    if (is.primitive(user) || dsl_base_fun(user)) user <- NULL
+  } else if (is.name(head)) {
+    fn <- as.character(head)
+  } else {
+    stop(sprintf("jaba_model: call a function by its name in `%s`: %s", where, deparse1(e)), call. = FALSE)
+  }
+  if (fn == "[") {
+    for (k in seq_along(e)[-(1:2)]) {
+      if (dsl_is_empty(e[[k]])) next
+      ix <- e[[k]]
+      if (is.call(ix) && identical(ix[[1]], as.name(":"))) {
+        for (m in 2:3) e[[k]][[m]] <- walk(ix[[m]], FALSE, TRUE)
+      } else {
+        e[[k]] <- walk(ix, in_red, TRUE)
+      }
+    }
+    return(e)
+  }
+  if (fn %in% dsl_reducers || startsWith(fn, "lpdf_") || fn %in% dsl_elementwise) {
+    red <- in_red || dsl_is_reducer(e)
+    for (k in seq_along(e)[-1]) e[k] <- list(walk(e[[k]], red))
+    return(e)
+  }
+  user <- user %||% dsl_user_fun(fn, ctx)
+  if (!is.null(user)) {
+    if (!in_red && !dsl_probe_fun(user, as.list(e)[-1])) {
+      stop(sprintf(paste0("jaba_model: `%s()` in `%s` does not work element by element: f(c(a, b)) differs from ",
+        "c(f(a), f(b)). A statement is computed row by row, so this function would change its meaning. ",
+        "Compute it before the model and give the result in `data`, or write an elementwise function"), fn, where), call. = FALSE)
+    }
+    for (k in seq_along(e)[-1]) e[k] <- list(walk(e[[k]]))
+    return(e)
+  }
+  if (fn == "c") return(e)
+  vars <- all.vars(e)
+  unknown <- setdiff(vars, ctx$data_names)
+  if (fn == "softmax") {
+    stop(sprintf("jaba_model: `softmax()` in `%s` is not available; write categorical(logit = ...) or divide by the sum: exp(x[row, ]) / sum(exp(x[row, ]))",
+      where), call. = FALSE)
+  }
+  by_row <- dsl_has_empty(e) || (in_red && any(all.names(e) == "["))
+  if (length(unknown) == 0L && !by_row && !(in_red && in_idx)) return(dsl_fold(e, ctx, where, fn))
+  exists_fn <- exists(fn, mode = "function", envir = asNamespace("stats"))
+  if (!exists_fn) {
+    stop(sprintf("jaba_model: `%s` uses `%s()`, which is not a known function; register your own with options(jaba.ir.custom_funs = list(%s = %s))",
+      where, fn, fn, fn), call. = FALSE)
+  }
+  why <- if (length(unknown) > 0L) {
+    sprintf("it needs %s, which %s not in `data`", paste0("`", unknown, "`", collapse = ", "), if (length(unknown) == 1L) "is" else "are")
+  } else {
+    "it is applied to a slice of each row"
+  }
+  stop(sprintf(paste0("jaba_model: `%s()` in `%s` works on a whole vector, but a statement is computed row by row, and %s: %s. ",
+    "Use elementwise functions and %s, or index the elements you need"), fn, where, why, deparse1(e),
+  paste0(dsl_reducers, "()", collapse = ", ")), call. = FALSE)
+}
+
+# 只用到資料、但不是逐元素的函數：在整份資料上算一次，存成常數，回傳它的名稱（長度 1 時直接回傳數字）
+dsl_fold <- function(e, ctx, where, fn) {
+  advice <- sprintf("compute it before the model and give the result in `data`: %s", deparse1(e))
+  raw <- vapply(all.vars(e), \(v) is.character(ctx$env[[v]]) || is.factor(ctx$env[[v]]), logical(1))
+  if (any(raw)) {
+    stop(sprintf("jaba_model: `%s()` in `%s` is applied to the labels in `%s`; %s", fn, where, names(raw)[raw][1], advice), call. = FALSE)
+  }
+  value <- tryCatch(suppressWarnings(eval(e, dsl_fold_env(ctx))), error = function(err) {
+    stop(sprintf("jaba_model: cannot evaluate `%s()` in `%s` (%s); %s", fn, where, conditionMessage(err), advice), call. = FALSE)
+  })
+  if (is.logical(value)) value <- value + 0
+  if (!is.numeric(value) || length(value) == 0L || anyNA(value)) {
+    stop(sprintf("jaba_model: `%s()` in `%s` does not give numbers without missing values; %s", fn, where, advice), call. = FALSE)
+  }
+  if (length(value) == 1L) return(as.numeric(value))
+  nm <- dsl_new_name(ctx, make.names(paste0(where, "_", if (fn == ":") "seq" else fn)))
+  d <- dim(value)
+  value <- if (is.null(d) || sum(d > 1L) <= 1L) as.vector(value) else array(as.vector(value), d)
+  ctx$constants[[nm]] <- value
+  ctx$dims[[nm]] <- as.integer(dim(value) %||% length(value))
+  ctx$folded <- c(ctx$folded, nm)
+  as.name(nm)
+}
+
+# 一個敘述的全部式子。只用到資料的向量、矩陣引數由 dsl_constant() 整個算好，不在這裡拆
+dsl_check_stmt <- function(s, ctx) {
+  where <- if (isTRUE(s$standalone_ll) && length(s$lhs_vars) > 0L) paste(s$lhs_vars, collapse = "_") else s$name
+  chk <- function(e) if (is.null(e)) NULL else dsl_check_index(dsl_check_funs(e, ctx, where), ctx, where)
+  if (!is.null(s$value)) s$value <- chk(s$value)
+  if (length(s$args) > 0L) {
+    spec <- dsl_dist_table()[[s$dist]]
+    whole <- c(spec$vec, spec$vec_maybe, spec$mat, if (identical(spec$out, "corr")) names(s$args))
+    if (identical(spec$out, "markov")) whole <- names(s$args)
+    for (a in names(s$args)) {
+      e <- s$args[[a]]
+      data_only <- is.call(e) && !identical(e[[1]], as.name("[")) && all(all.vars(e) %in% ctx$data_names) && !dsl_has_empty(e)
+      if (a %in% whole && data_only) next
+      s$args[a] <- list(chk(e))
+    }
+  }
+  if (!is.null(s$mixture)) {
+    w <- s$mixture$weight
+    if (!(is.call(w) && !identical(w[[1]], as.name("[")) && all(all.vars(w) %in% ctx$data_names) && !dsl_has_empty(w))) {
+      s$mixture$weight <- chk(w)
+    }
+    s$mixture$comps <- lapply(s$mixture$comps, chk)
+  }
+  for (b in c("lower", "upper")) if (!is.null(s[[b]])) s[[b]] <- chk(s[[b]])
+  s
+}
+
+# 只用到資料的索引在這裡求值，檢查它落在變數的維度裡。模式裡有敘述的變數（可能有缺失）不檢查缺失
+dsl_check_index <- function(e, ctx, where) {
+  if (!is.call(e)) return(e)
+  if (identical(e[[1]], as.name("[")) && is.name(e[[2]])) {
+    v <- as.character(e[[2]])
+    d <- ctx$dims[[v]]
+    idx <- as.list(e)[-(1:2)]
+    for (a in seq_along(idx)) {
+      if (dsl_is_empty(idx[[a]])) next
+      ix <- idx[[a]]
+      dsl_check_index(ix, ctx, where)
+      if (length(d) != length(idx)) next
+      vars <- all.vars(ix)
+      if (!all(vars %in% c(ctx$data_names, names(ctx$constants)))) next
+      ends <- if (is.call(ix) && identical(ix[[1]], as.name(":"))) as.list(ix)[-1] else list(ix)
+      if (any(vapply(ends, dsl_has_empty, logical(1)))) next
+      for (en in ends) {
+        val <- tryCatch(suppressWarnings(eval(en, dsl_index_env(ctx))), error = function(err) NULL)
+        if (is.null(val)) next
+        ir_check_index(val, d[a], deparse1(en), v, if (length(d) > 1L) a, where, allow_na = any(vars %in% ctx$stoch_names))
+      }
+    }
+    return(e)
+  }
+  for (k in seq_along(e)[-1]) if (!dsl_is_empty(e[[k]])) dsl_check_index(e[[k]], ctx, where)
+  e
+}
+
+# 索引的求值環境：資料與常數；x[i, j] 逐元素取
+dsl_index_env <- function(ctx) {
+  env <- dsl_fold_env(ctx)
+  for (nm in names(ctx$constants)) env[[nm]] <- ctx$constants[[nm]]
+  env[["["]] <- ir_elementwise_bracket
+  env
+}
+
+# 一維敘述裡名稱的軸：有軸名的長度 n 向量要和左邊（與彼此）同一軸。回傳這一軸的名稱（沒有就是 NULL）
+dsl_row_axis <- function(e, ctx, n, where, axis = NULL) {
+  from <- where
+  walk <- function(x) {
+    if (is.name(x)) {
+      v <- as.character(x)
+      d <- ctx$dims[[v]]
+      if (length(d) != 1L || d == 1L) return(invisible())
+      ax <- ctx$dim_names[[v]][1L] %||% ctx$row_axis[[v]]
+      if (is.null(ax) || is.na(ax) || !nzchar(ax)) return(invisible())
+      if (is.null(axis)) {
+        axis <<- ax
+        from <<- v
+      } else if (!identical(axis, ax)) {
+        stop(sprintf(paste0("jaba_model: in `%s`, `%s` runs over the axis `%s` but `%s` runs over `%s`; ",
+          "index it, as in %s[index]"), where, v, ax, from, axis, v), call. = FALSE)
+      }
+      return(invisible())
+    }
+    if (!is.call(x) || identical(x[[1]], as.name("[")) || dsl_is_reducer(x)) return(invisible())
+    for (k in seq_along(x)[-1]) if (!dsl_is_empty(x[[k]])) walk(x[[k]])
+  }
+  if (n > 1L) walk(e)
+  axis
+}

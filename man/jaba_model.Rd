@@ -44,6 +44,27 @@ A latent variable takes its rule from a pipe after its declaration:
 Once one latent variable carries a rule, the backends no longer assign the others automatically: each latent
 variable needs its own rule.
 }
+\section{What an expression may contain}{
+An expression is evaluated row by row, so the functions in it must work on one value at a time.
+\itemize{
+\item Arithmetic, comparisons, \code{ifelse()} and the elementwise functions of R (\code{exp()}, \code{log()},
+  \code{sqrt()}, \code{plogis()}, \code{pnorm()}, \code{lgamma()}, ...). The extra arguments of \code{pnorm()},
+  \code{qnorm()}, \code{plogis()}, \code{qlogis()} (mean or location, sd or scale, \code{lower.tail}) and the base
+  of \code{log()} are computed as in R. \code{log.p = TRUE} stops: write \code{log(pnorm(...))}.
+\item \code{sum()}, \code{prod()}, \code{mean()}, \code{min()}, \code{max()}, \code{inprod()} and
+  \code{\%*\%} inside a row.
+\item Your own function, when it works on one value at a time. It is tried on a few numbers first; a function that
+  mixes rows stops.
+\item A function that needs the whole vector (\code{cumsum()}, \code{rev()}, \code{rank()}, \code{scale()},
+  \code{length()}, ...) may be used on data only. It is then computed once from the complete data. On a parameter it
+  stops, and so does \code{softmax()}: use \code{categorical(logit = )}.
+}
+A row with one value needs parameters with one value: \code{y ~ normal(b[1:3], 1)} stops. Ranges belong in
+\code{sum(b[1:3])} or in the vector argument of a distribution such as \code{categorical()}.
+
+When the number of rows equals the number of categories, a vector of that length in a vector argument can mean one
+value per row or one value per category. The model then stops and asks you to index it, for example \code{u[person]}.
+}
 \value{
 \code{jaba_model()}, \code{jaba()} (deprecated), and \code{dsl_set_inference()} return a \code{jaba_dsl} object;
 \code{dsl_translate()} returns a translated list containing the IR AST, constants, data overrides, maps, ties, ordered transforms, cut settings, coordinates, dimension names, and latent layer specifications.

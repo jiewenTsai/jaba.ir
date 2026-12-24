@@ -36,7 +36,11 @@ ir_compile <- function(code, data = list(), inits = list()) {
   decls <- lapply(seq_along(flat), \(k) ir_read_decl(flat[[k]], k, env, targets))
   vars <- ir_var_table(decls, data, inits)
   ir <- ir_assemble(decls, vars)
-  ir_set_values(ir, lapply(vars, ir_fill_value, data = data, inits = inits), data)
+  ir <- ir_set_values(ir, lapply(vars, ir_fill_value, data = data, inits = inits), data)
+  ir_check_scalar_rows(ir)
+  ir_check_cycles(ir)
+  ir_check_graph(ir)
+  ir
 }
 
 # 內部舊名相容別名
@@ -91,9 +95,18 @@ ir_ref <- function(e, grid_env, env, static_names, n_rows) {
     if (identical(ix, quote(expr = ))) return(NULL)
     if (!all(all.vars(ix) %in% static_names)) return(NULL)
     if (is.call(ix) && identical(ix[[1]], as.name(":"))) {
-      lo <- rep_len(as.integer(eval(ix[[2]], grid_env, env)), n_rows)
-      hi <- rep_len(as.integer(eval(ix[[3]], grid_env, env)), n_rows)
-      if (anyNA(c(lo, hi))) return(NULL)
+      end <- lapply(as.list(ix)[-1], \(en) {
+        v <- eval(en, grid_env, env)
+        ir_check_index(v, Inf, deparse1(en), as.character(e[[2]]))
+        rep_len(as.integer(v), n_rows)
+      })
+      lo <- end[[1]]
+      hi <- end[[2]]
+      if (any(lo > hi)) {
+        r <- which(lo > hi)[1]
+        stop(sprintf("jaba: the range %s in %s runs backwards (%d:%d in row %d)", deparse1(ix), deparse1(e), lo[r], hi[r], r),
+          call. = FALSE)
+      }
       # 範圍相同的列共用同一個向量（最常見的是每一列都是 1:K）：清單裡只多一個指標，不是每列一份
       key <- lo * (max(hi) + 1) + hi
       first <- which(!duplicated(key))
@@ -101,11 +114,35 @@ ir_ref <- function(e, grid_env, env, static_names, n_rows) {
       return(segs[match(key, key[first])])
     }
     v <- eval(ix, grid_env, env)
-    if (!is.numeric(v) || anyNA(v)) return(NULL)
+    ir_check_index(v, Inf, deparse1(ix), as.character(e[[2]]))
     if (length(v) > 1 && length(v) != n_rows) return(rep(list(as.integer(v)), n_rows))
     rep_len(as.integer(v), n_rows)
   })
   list(var = as.character(e[[2]]), bare = FALSE, axes = axes)
+}
+
+# 索引的值要是 1..size 的整數。label：索引的式子；var：被索引的變數；axis：第幾軸（只有一軸時 NULL）
+ir_check_index <- function(v, size, label, var, axis = NULL, where = NULL, allow_na = FALSE) {
+  fail <- function(what, bad) {
+    r <- which(bad)
+    stop(sprintf("jaba: the index `%s` of `%s`%s%s %s (%d %s, first at position %d)", label, var,
+      if (is.null(axis)) "" else sprintf(" (axis %d)", axis), if (is.null(where)) "" else sprintf(" in `%s`", where), what,
+      length(r), if (length(r) == 1L) "case" else "cases", r[1]), call. = FALSE)
+  }
+  if (is.factor(v)) v <- as.integer(v)
+  if (!is.numeric(v)) {
+    stop(sprintf("jaba: the index `%s` of `%s` must be whole numbers from 1 up, not %s", label, var, class(v)[1]), call. = FALSE)
+  }
+  v <- as.vector(v)
+  na <- is.na(v)
+  if (any(na) && !allow_na) fail("has missing values; drop those rows or fill them in", na)
+  if (any(na)) v <- v[!na]
+  if (length(v) == 0L) return(invisible(TRUE))
+  if (!is.integer(v) && any(v != floor(v))) fail("is not a whole number", v != floor(v))
+  if (min(v) < 1) fail(sprintf("is %s, but elements are numbered from 1", format(min(v))), v < 1)
+  if (max(v) > size) fail(sprintf("is %s, but `%s` has only %d elements%s", format(max(v)), var, as.integer(size),
+    if (is.null(axis)) "" else " on that axis"), v > size)
+  invisible(TRUE)
 }
 
 # 參考用到的元素：list(row, elem)，elem 是變數內行優先的線性位置
@@ -179,10 +216,30 @@ ir_assemble <- function(decls, vars) {
     }
     def[[v]][el$elem] <- gid0[k] + el$row
   }
+  reads <- ir_collect_reads(decls, vars, gid0)
+  n_total <- sum(n_rows) + 1
+  from <- unlist(lapply(split(seq_along(reads$var), factor(reads$var, levels = unique(reads$var))), \(at) {
+    v <- reads$var[at[1L]]
+    if (is.null(def[[v]])) rep(NA_integer_, length(at)) else def[[v]][reads$elem[at]]
+  }), use.names = FALSE)
+  has_from <- !is.na(from)
+  from <- from[has_from]
+  to <- reads$row[has_from]
+  keep <- !duplicated(as.numeric(from) * n_total + to)
+  edges <- list2DF(list(from = as.integer(from[keep]), to = as.integer(to[keep])))
+  order <- ir_decl_order(decls, gid0, edges)
+  row_decl <- rep(seq_along(decls), n_rows)
+  row_stoch <- vapply(decls, \(d) d$type == "stoch", logical(1))[row_decl]
+  list(decls = decls, vars = vars, order = order, gid0 = gid0, def = def, reads = reads, edges = edges,
+    row_decl = row_decl, row_stoch = row_stoch, cache = new.env(parent = emptyenv()))
+}
+
+# 每一列讀到的元素：data.frame(var, elem, row)
+ir_collect_reads <- function(decls, vars, gid0) {
   # 只當常數用的資料（共變數、索引）不必記
   tracked <- names(vars)[vapply(vars, \(x) x$defined || !x$data, logical(1))]
   # 每個變數一段（elem, row），變數內用數值鍵去重複（unique() 對 data.frame 會先貼成字串，十萬列時慢十倍）
-  n_total <- sum(n_rows) + 1
+  n_total <- sum(vapply(decls, `[[`, integer(1), "n_rows")) + 1
   parts <- unlist(lapply(seq_along(decls), \(k) {
     d <- decls[[k]]
     lapply(Filter(\(r) r$var %in% tracked, d$refs[-1]), \(r) {
@@ -198,22 +255,9 @@ ir_assemble <- function(decls, vars) {
     list(var = ps[[1]]$var, elem = elem[keep], row = row[keep])
   })
   n_by_var <- vapply(by_var, \(p) length(p$elem), integer(1))
-  reads <- list2DF(list(var = rep(names(by_var), n_by_var),
+  list2DF(list(var = rep(names(by_var), n_by_var),
     elem = as.integer(unlist(lapply(by_var, `[[`, "elem"), use.names = FALSE)),
     row = as.integer(unlist(lapply(by_var, `[[`, "row"), use.names = FALSE))))
-  from <- unlist(lapply(by_var, \(p) {
-    if (is.null(def[[p$var]])) rep(NA_integer_, length(p$elem)) else def[[p$var]][p$elem]
-  }), use.names = FALSE)
-  has_from <- !is.na(from)
-  from <- from[has_from]
-  to <- reads$row[has_from]
-  keep <- !duplicated(as.numeric(from) * n_total + to)
-  edges <- list2DF(list(from = as.integer(from[keep]), to = as.integer(to[keep])))
-  order <- ir_decl_order(decls, gid0, edges)
-  row_decl <- rep(seq_along(decls), n_rows)
-  row_stoch <- vapply(decls, \(d) d$type == "stoch", logical(1))[row_decl]
-  list(decls = decls, vars = vars, order = order, gid0 = gid0, def = def, reads = reads, edges = edges,
-    row_decl = row_decl, row_stoch = row_stoch, cache = new.env(parent = emptyenv()))
 }
 
 # 列所屬的宣告
@@ -420,6 +464,26 @@ ir_var_table <- function(decls, data, inits = list()) {
           }))
           if (length(vals) == 0) NA_integer_ else as.integer(max(vals))
         }, integer(1))
+      }
+    }
+    # 資料的維度是固定的，索引超出就停；起始值比模式用到的小時，維度照模式
+    if (!is.null(src)) {
+      refs <- Filter(\(r) r$var == v && !r$bare, all_refs)
+      for (r in refs) {
+        if (length(r$axes) != length(dims)) {
+          stop(sprintf("jaba: `%s` has %d dimension(s) but the model gives it %d index(es)", v, length(dims), length(r$axes)), call. = FALSE)
+        }
+        for (a in seq_along(dims)) {
+          ax <- r$axes[[a]]
+          if (length(ax) == 0L) next
+          top <- max(if (is.list(ax)) unlist(ax[!duplicated(ax)], use.names = FALSE) else ax)
+          if (top <= dims[a]) next
+          if (is_data) {
+            stop(sprintf("jaba: the model reads element %d of `%s`%s, but it has only %d", top, v,
+              if (length(dims) > 1L) sprintf(" (axis %d)", a) else "", dims[a]), call. = FALSE)
+          }
+          dims[a] <- top
+        }
       }
     }
     if (anyNA(dims)) stop(sprintf("jaba: cannot tell the dimensions of `%s`; give it in `inits`", v), call. = FALSE)

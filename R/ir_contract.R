@@ -1,9 +1,15 @@
 # Layer 1 (jaba.ir) Contract: ir_validate() & ir_to_rtmb()
 # Zero RTMB / TMB / torch dependency.
 
-ir_validate <- function(ir) {
+# layer = FALSE：只檢查圖（ir_compile() 的結果，還沒分層）
+ir_validate <- function(ir, layer = TRUE) {
   if (!is.list(ir)) {
     stop("jaba.ir: `ir` must be a list", call. = FALSE)
+  }
+  if (!layer) {
+    ir_check_graph(ir)
+    ir_check_cycles(ir)
+    return(invisible(TRUE))
   }
   req <- c("values", "layer")
   miss <- setdiff(req, names(ir))
@@ -17,6 +23,11 @@ ir_validate <- function(ir) {
   bad <- setdiff(unique(kinds), c("identity", "log", "logit", "simplex", "pd", "ordered", "bounds"))
   if (length(bad) > 0L) {
     stop(sprintf("jaba.ir: unknown transform kind(s): %s", paste(bad, collapse = ", ")), call. = FALSE)
+  }
+  if (!is.null(ir$decls)) {
+    ir_check_graph(ir)
+    ir_check_cycles(ir)
+    ir_check_layer_rows(ir)
   }
   invisible(TRUE)
 }

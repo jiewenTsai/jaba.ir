@@ -53,6 +53,32 @@
 #' * `y ~ dist(..., observed = TRUE) |> censor(lower =, upper =)`: censored data.
 #' * `x <- expression`: deterministic quantity.
 #'
+#' @section What an expression may contain:
+#' An expression is evaluated row by row, so the functions in it must work on
+#' one value at a time.
+#'
+#' * Arithmetic, comparisons, `ifelse()` and the elementwise functions of R
+#'   (`exp()`, `log()`, `sqrt()`, `plogis()`, `pnorm()`, `lgamma()`, ...). The
+#'   extra arguments of `pnorm()`, `qnorm()`, `plogis()`, `qlogis()` (mean or
+#'   location, sd or scale, `lower.tail`) and the base of `log()` are computed as
+#'   in R. `log.p = TRUE` stops: write `log(pnorm(...))`.
+#' * `sum()`, `prod()`, `mean()`, `min()`, `max()`, `inprod()` and
+#'   `%*%` inside a row.
+#' * Your own function, when it works on one value at a time. It is tried on a
+#'   few numbers first; a function that mixes rows stops.
+#' * A function that needs the whole vector (`cumsum()`, `rev()`, `rank()`,
+#'   `scale()`, `length()`, ...) may be used on data only. It is then computed
+#'   once from the complete data. On a parameter it stops, and so does
+#'   `softmax()`: use `categorical(logit = )`.
+#'
+#' A row with one value needs parameters with one value: `y ~ normal(b[1:3], 1)`
+#' stops. Ranges belong in `sum(b[1:3])` or in the vector argument of a
+#' distribution such as `categorical()`.
+#'
+#' When the number of rows equals the number of categories, a vector of that
+#' length in a vector argument can mean one value per row or one value per
+#' category. The model then stops and asks you to index it, for example `u[person]`.
+#'
 #' @param expr A `{ ... }` block of statements.
 #' @return An object of class `jaba_dsl`.
 #' @export
@@ -218,6 +244,17 @@ dsl_has_range <- function(e) {
   any(vapply(as.list(e)[-1], \(x) !dsl_is_empty(x) && dsl_has_range(x), logical(1)))
 }
 
+dsl_is_range <- function(e) is.call(e) && identical(e[[1]], as.name(":"))
+
+# 式子裡有沒有給向量的切片（空的軸或範圍），彙總函數裡面的不算
+dsl_has_slice <- function(e) {
+  if (!is.call(e) || dsl_is_reducer(e)) return(FALSE)
+  if (identical(e[[1]], as.name("["))) {
+    return(any(vapply(as.list(e)[-(1:2)], \(x) dsl_is_empty(x) || dsl_is_range(x), logical(1))))
+  }
+  any(vapply(as.list(e)[-1], \(x) !dsl_is_empty(x) && dsl_has_slice(x), logical(1)))
+}
+
 dsl_has_empty <- function(e) {
   if (!is.call(e)) return(FALSE)
   if (identical(e[[1]], as.name("[")) && any(vapply(as.list(e)[-(1:2)], dsl_is_empty, logical(1)))) return(TRUE)
@@ -250,6 +287,7 @@ dsl_fun_alias <- c(
 dsl_rename_funs <- function(e, in_red = FALSE, strict = TRUE) {
   if (!is.call(e)) return(e)
   f <- e[[1]]
+  fn <- ""
   if (is.name(f)) {
     fn <- as.character(f)
     if (isTRUE(strict) && fn %in% names(dsl_fun_legacy)) {
@@ -264,8 +302,9 @@ dsl_rename_funs <- function(e, in_red = FALSE, strict = TRUE) {
   }
   if (identical(f, as.name("["))) return(e)
   for (k in seq_along(e)[-1]) {
-    if (!dsl_is_empty(e[[k]])) e[[k]] <- dsl_rename_funs(e[[k]], in_red, strict = strict)
+    if (!dsl_is_empty(e[[k]]) && !is.null(e[[k]])) e[[k]] <- dsl_rename_funs(e[[k]], in_red, strict = strict)
   }
+  if (fn %in% c(names(dsl_fun_alias), names(dsl_link_args), dsl_one_arg)) e <- dsl_link_call(e, fn)
   e
 }
 
@@ -516,6 +555,9 @@ dsl_mix_comp_expr <- function(comp, default_obs = NULL, strict = TRUE) {
     m$args <- lapply(m$args, dsl_rename_funs, strict = strict)
     ir_call <- spec$ir(m$args)
     d_nm <- as.character(ir_call[[1]])
+    if (d_nm %in% c("T", "dflat", "dhalfflat")) {
+      stop(sprintf("jaba_model: mixture() component `%s()` is not supported; use a distribution without truncation", m$dist), call. = FALSE)
+    }
     d_args <- as.list(ir_call)[-1]
     if (identical(d_nm, "dbern") && is.call(d_args$prob)) {
       fn <- as.character(d_args$prob[[1]])
@@ -674,6 +716,8 @@ dsl_statement <- function(s, strict = TRUE) {
   if (!is_dist) stop("jaba_model: the right side of `~` must be a distribution: ", deparse1(s), call. = FALSE)
   m <- dsl_match(base_rhs)
   m$args <- lapply(m$args, dsl_rename_funs, strict = strict)
+  m$lower <- dsl_rename_funs(m$lower, strict = strict)
+  m$upper <- dsl_rename_funs(m$upper, strict = strict)
   c(list(kind = "stoch", name = name, method = peeled$method, fix = peeled$fix, tie = peeled$tie,
     ordered = peeled$ordered, cut = peeled$cut, censor = peeled$censor), m)
 }
@@ -755,9 +799,9 @@ dsl_dims_of <- function(v, dims) {
 }
 
 # 在 ctx$env 下安全求值（strict = TRUE 時不滲漏外部環境，並給清楚的錯誤訊息）
-dsl_eval <- function(expr, ctx, label = deparse1(expr)) {
+dsl_eval <- function(expr, ctx, label = deparse1(expr), env = ctx$env) {
   tryCatch(
-    eval(expr, ctx$env),
+    eval(expr, env),
     error = function(err) {
       if (isTRUE(ctx$strict)) {
         stop(sprintf(
@@ -862,7 +906,17 @@ dsl_rows <- function(e, dims, in_red = FALSE) {
         paste0(dsl_reducers, "()", collapse = ", "), " and in the vector/matrix arguments of distributions: ",
         deparse1(e), call. = FALSE)
     }
-    return(dsl_common(vapply(idx[!empty], dsl_rows, integer(1), dims = dims), e))
+    rows <- vapply(idx[!empty], \(ix) {
+      if (!in_red || !dsl_is_range(ix)) return(dsl_rows(ix, dims))
+      dsl_common(vapply(as.list(ix)[-1], dsl_rows, integer(1), dims = dims), e)
+    }, integer(1))
+    return(dsl_common(rows, e))
+  }
+  if (dsl_is_range(e)) {
+    stop(sprintf(paste0("jaba_model: the range %s gives several values where every row needs one; ",
+      "write the name alone (x: one value per row) or an index with one value per row (x[index]). ",
+      "Ranges are allowed inside %s and in the vector arguments of distributions"), deparse1(e),
+    paste0(dsl_reducers, "()", collapse = ", ")), call. = FALSE)
   }
   if (identical(e[[1]], as.name("("))) return(dsl_rows(e[[2]], dims, in_red))
   if (identical(e[[1]], as.name("c")) && length(e) > 2L) {
@@ -1020,7 +1074,7 @@ dsl_matmul <- function(e, ctx) {
 dsl_order <- function(stmts) {
   nms <- vapply(stmts, `[[`, character(1), "name")
   deps <- lapply(stmts, \(s) {
-    parts <- c(list(s$value, s$dim, s$fix, s$tie), s$args, s$censor, s$method$args)
+    parts <- c(list(s$value, s$dim, s$fix, s$tie, s$lower, s$upper), s$args, s$censor, s$method$args)
     if (!is.null(s$mixture)) {
       parts <- c(parts, list(s$mixture$weight), s$mixture$comps)
     }
@@ -1044,7 +1098,7 @@ dsl_order <- function(stmts) {
 # 只用到資料的式子（rep(1, K)、diag(2)）：先算出來，存成常數
 dsl_constant <- function(e, ctx, label) {
   if (!all(all.vars(e) %in% ctx$data_names)) return(NULL)
-  value <- dsl_eval(e, ctx, label)
+  value <- dsl_eval(e, ctx, label, env = dsl_fold_env(ctx))
   nm <- label
   while (nm %in% ctx$taken) nm <- paste0(nm, "_")
   ctx$taken <- c(ctx$taken, nm)
@@ -1054,10 +1108,10 @@ dsl_constant <- function(e, ctx, label) {
 }
 
 # 向量引數 → list(expr, K)：支援 1D 名稱、2D 切片 v[rows, ] / v[, col]、3D 切片 v[item, , group]、或資料常數式
-dsl_vec_arg <- function(e, ctx, n, i, label) {
+dsl_vec_arg <- function(e, ctx, n, i, label, target_axis = NULL) {
   if (is.call(e) && !identical(e[[1]], as.name("["))) {
     cn <- if (dsl_has_empty(e)) NULL else dsl_constant(e, ctx, label)
-    if (is.null(cn)) return(dsl_vec_expr(e, ctx, n, i, label))
+    if (is.null(cn)) return(dsl_vec_expr(e, ctx, n, i, label, target_axis))
     e <- cn
   }
   if (is.name(e)) {
@@ -1071,12 +1125,13 @@ dsl_vec_arg <- function(e, ctx, n, i, label) {
     v <- as.character(e[[2]])
     d <- dsl_dims_of(v, ctx$dims)
     idx <- as.list(e)[-(1:2)]
-    if (length(idx) != length(d) || length(d) < 2L) {
+    ranged <- vapply(idx, dsl_is_range, logical(1))
+    if (length(idx) != length(d) || (length(d) < 2L && !any(ranged))) {
       stop(sprintf("jaba_model: `%s` has %d dimension(s); cannot slice as %s", v, length(d), deparse1(e)), call. = FALSE)
     }
-    empty <- which(vapply(idx, dsl_is_empty, logical(1)))
+    empty <- which(vapply(idx, dsl_is_empty, logical(1)) | ranged)
     if (length(empty) != 1L) {
-      stop(sprintf("jaba_model: vector slice `%s` must leave exactly one axis empty (e.g. %s[rows, ] or %s[item, , group])",
+      stop(sprintf("jaba_model: vector slice `%s` must leave exactly one axis empty or give it a range (e.g. %s[rows, ] or %s[item, , group])",
         deparse1(e), v, v), call. = FALSE)
     }
     for (ax in setdiff(seq_along(idx), empty)) {
@@ -1086,23 +1141,37 @@ dsl_vec_arg <- function(e, ctx, n, i, label) {
       }
       e[[ax + 2L]] <- dsl_index(idx[[ax]], ctx$dims, n, i)
     }
-    e[[empty + 2L]] <- call(":", 1L, as.integer(d[empty]))
+    rng <- c(1L, as.integer(d[empty]))
+    if (ranged[empty]) {
+      ends <- as.list(idx[[empty]])[-1]
+      if (!all(unlist(lapply(ends, all.vars)) %in% ctx$data_names)) {
+        stop(sprintf("jaba_model: the range in %s must use numbers or `data` only", deparse1(e)), call. = FALSE)
+      }
+      vals <- lapply(ends, dsl_eval, ctx = ctx, env = dsl_index_env(ctx))
+      if (any(lengths(vals) != 1L)) {
+        stop(sprintf("jaba_model: the range in %s must be the same in every row", deparse1(e)), call. = FALSE)
+      }
+      rng <- vapply(vals, as.integer, integer(1))
+      if (rng[1] > rng[2]) stop(sprintf("jaba_model: the range in %s runs backwards", deparse1(e)), call. = FALSE)
+    }
+    e[[empty + 2L]] <- call(":", rng[1], rng[2])
     k_ax <- if (!is.null(ctx$dim_names[[v]]) && length(ctx$dim_names[[v]]) >= empty) ctx$dim_names[[v]][empty] else NULL
-    return(list(expr = e, K = as.integer(d[empty]), k_axis = k_ax))
+    return(list(expr = e, K = rng[2] - rng[1] + 1L, k_axis = k_ax))
   }
   stop(sprintf("jaba_model: write the vector `%s` as a name, a 2D/3D slice (e.g. v[rows, ] or v[item, , group]), or an expression of data only",
     label), call. = FALSE)
 }
 
 # 向量的式子（a[item, ] * theta[person] + c[item, ] 或 exp(log_s)）
-dsl_vec_expr <- function(e, ctx, n, i, label) {
+dsl_vec_expr <- function(e, ctx, n, i, label, target_axis = NULL) {
   # 預先掃描切片空軸名稱與 1D 變數座標／來源，於 N == K 時精確區分類別軸 [1:K] 與觀測軸 [i]
   slice_axes <- character()
   sym_1d <- character()
   scan_e <- function(x) {
+    if (dsl_is_reducer(x)) return(invisible(NULL))
     if (is.call(x) && identical(x[[1]], as.name("["))) {
       idx_x <- as.list(x)[-(1:2)]
-      emp <- which(vapply(idx_x, dsl_is_empty, logical(1)))
+      emp <- which(vapply(idx_x, \(ix) dsl_is_empty(ix) || dsl_is_range(ix), logical(1)))
       if (length(emp) == 1L && is.name(x[[2]])) {
         vn <- as.character(x[[2]])
         dn_v <- ctx$dim_names[[vn]]
@@ -1126,15 +1195,12 @@ dsl_vec_expr <- function(e, ctx, n, i, label) {
   sym_n <- sym_1d[vapply(sym_1d, \(vn) identical(as.integer(ctx$dims[[vn]]), as.integer(n)), logical(1))]
   if (is.null(k_axis_hint) && length(sym_n) > 0L) {
     named_axes <- unique(unlist(lapply(sym_n, \(vn) ctx$dim_names[[vn]]), use.names = FALSE))
-    named_axes <- named_axes[nzchar(named_axes)]
+    named_axes <- setdiff(named_axes[nzchar(named_axes)], target_axis)
     has_unnamed_data <- any(vapply(sym_n, \(vn) (vn %in% ctx$data_names) && is.null(ctx$dim_names[[vn]]), logical(1)))
     if (length(named_axes) == 1L && (has_unnamed_data || any(!(sym_n %in% ctx$data_names)))) {
       k_axis_hint <- named_axes[1L]
     }
   }
-  has_nondata_n <- any(!(sym_n %in% ctx$data_names))
-  has_data_n <- any(sym_n %in% ctx$data_names)
-
   is_k_vec_sym <- function(vn, d, allow_n_as_k) {
     if (is.null(d) || length(d) != 1L || d == 1L) return(FALSE)
     if (d != n) return(TRUE)
@@ -1155,8 +1221,15 @@ dsl_vec_expr <- function(e, ctx, n, i, label) {
   run_walk <- function(allow_n_as_k = FALSE) {
     K <- integer()
     walk <- function(x) {
+      if (is.call(x) && (dsl_is_reducer(x) || (identical(x[[1]], as.name("[")) && !dsl_has_slice(x)))) {
+        rows <- dsl_rows(x, ctx$dims)
+        if (rows != 1L && rows != n) {
+          stop(sprintf("jaba_model: %s in the vector `%s` has %d rows; it must have 1 or %d", deparse1(x), label, rows, n),
+            call. = FALSE)
+        }
+        return(dsl_index(x, ctx$dims, n, i))
+      }
       if (is.call(x) && identical(x[[1]], as.name("["))) {
-        if (!any(vapply(as.list(x)[-(1:2)], dsl_is_empty, logical(1)))) return(dsl_index(x, ctx$dims, n, i))
         r <- dsl_vec_arg(x, ctx, n, i, label)
         K <<- c(K, r$K)
         return(r$expr)
@@ -1177,6 +1250,20 @@ dsl_vec_expr <- function(e, ctx, n, i, label) {
     list(expr = walk(e), K = K)
   }
   res <- run_walk(allow_n_as_k = FALSE)
+  # 長度同時等於列數與類別數的名稱：沒有軸名也沒有索引時分不出是哪一個，停下來
+  if (n > 1L && length(sym_n) > 0L && (length(res$K) == 0L || n %in% res$K)) {
+    clear <- vapply(sym_n, \(vn) {
+      ax <- ctx$dim_names[[vn]][1L]
+      (!is.null(ax) && (!is.null(k_axis_hint) || ax %in% target_axis)) || (!is.null(k_axis_hint) && vn %in% ctx$data_names)
+    }, logical(1))
+    open <- sym_n[!clear]
+    if (length(open) > (length(res$K) == 0L)) {
+      stop(sprintf(paste0("jaba_model: in the vector `%s`, %s could be one value per row or one value per category, ",
+        "because both numbers are %d. Say which: %s[1:%d] is one value per category; %s[row] with `row = 1:%d` in `data` ",
+        "is one value per row: %s"), label, paste0("`", open, "`", collapse = " and "), n, open[1], n, open[1], n, deparse1(e)),
+      call. = FALSE)
+    }
+  }
   if (length(res$K) == 0L && n > 1L) {
     res <- run_walk(allow_n_as_k = TRUE)
   }
@@ -1231,15 +1318,15 @@ dsl_mat_arg <- function(e, ctx, label, n = 1L, i = NULL) {
 }
 
 # 一個分配的引數翻好：純量引數依 n 列加 [i]；向量、矩陣引數見上。回傳 list(args, K)
-dsl_dist_args <- function(s, ctx, n, i) {
+dsl_dist_args <- function(s, ctx, n, i, target_axis = NULL) {
   spec <- dsl_dist_table()[[s$dist]]
   out <- list()
   K <- integer()
   for (nm in names(s$args)) {
     e <- s$args[[nm]]
     label <- paste0(s$name, "_", nm)
-    if (nm %in% spec$vec || (nm %in% spec$vec_maybe && dsl_has_empty(e))) {
-      r <- dsl_vec_arg(e, ctx, n, i, label)
+    if (nm %in% spec$vec || (nm %in% spec$vec_maybe && dsl_has_slice(e))) {
+      r <- dsl_vec_arg(e, ctx, n, i, label, target_axis)
       K <- c(K, r$K)
       out[[nm]] <- r$expr
     } else if (nm %in% spec$mat) {
@@ -1531,7 +1618,11 @@ dsl_dist_stmt <- function(s, ctx, iv) {
       return(list(out_stmt))
     }
     n <- dim %||% 1L
-    da <- dsl_dist_args(s, ctx, n, i)
+    da <- dsl_dist_args(s, ctx, n, i, target_axis = dnames[1L])
+    ax <- dnames[1L]
+    for (a in c(s$args[setdiff(names(s$args), c(spec$vec, spec$mat))], list(s$lower, s$upper))) {
+      if (!is.null(a)) ax <- dsl_row_axis(a, ctx, n, s$name, ax)
+    }
     lhs <- if (n == 1L && s$kind == "unknown") x else call("[", x, i)
     stmt <- call("~", lhs, dsl_truncate(spec$ir(da$args), s, ctx, n, i))
     ctx$dims[[s$name]] <- n
@@ -2107,6 +2198,9 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   }
   # 封閉詞法作用域（strict = TRUE 只讀 data 與 baseenv；strict = FALSE 維持舊式 model$env）
   ctx$env <- list2env(data, parent = if (isTRUE(strict)) baseenv() else model$env)
+  ctx$fun_env <- model$env
+  ctx$stoch_names <- defined
+  ctx$row_axis <- list()
   ctx$data_names <- names(data)
   ctx$simplex_vars <- character()
   ctx$taken <- c(taken, unlist(lapply(iv, as.character)))
@@ -2180,6 +2274,8 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
       s$mixture$comps <- lapply(s$mixture$comps, dsl_matmul, ctx = ctx)
     }
 
+    s <- dsl_check_stmt(s, ctx)
+
     # 任意 K 成分 mixture() 降階為 log_mix（2 成分純量權重）或 log_mix_k（K >= 2 向量權重）
     if (!is.null(s$mixture)) {
       comp_lps <- s$mixture$comps
@@ -2200,11 +2296,16 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
       # 判斷權重是純量/逐列機率 p（僅 K == 2 且非單純形向量）或是長度 K 的單純形向量 w[1:K] / w[i, 1:K]
       use_scalar_2 <- FALSE
       if (K_mix == 2L && !is_const_vec_k && !dsl_has_empty(w_expr)) {
-        w_is_vec_k <- FALSE
+        w_is_vec_k <- dsl_has_slice(w_expr)
         if (is.name(w_expr)) {
           wnm <- as.character(w_expr)
           wd <- ctx$dims[[wnm]]
           if (wnm %in% ctx$simplex_vars) w_is_vec_k <- TRUE
+          if (!w_is_vec_k && length(wd) == 1L && wd == 2L && n_ll == 2L) {
+            stop(sprintf(paste0("jaba_model: the mixture() weight `%s` has length 2, which is both the number of rows and ",
+              "the number of components; write %s[1:2] for one weight per component, or %s[row] with `row = 1:2` in `data` for one per row"),
+            wnm, wnm, wnm), call. = FALSE)
+          }
           if (!is.null(wd) && length(wd) == 1L && wd == 2L && n_ll != 2L) w_is_vec_k <- TRUE
         }
         if (!w_is_vec_k) {
@@ -2385,6 +2486,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
     if (s$kind == "determ") {
       n <- dsl_rows(s$value, ctx$dims)
       ctx$dims[[s$name]] <- n
+      ctx$row_axis[[s$name]] <- dsl_row_axis(s$value, ctx, n, s$name)
       lhs <- if (n == 1L) as.name(s$name) else call("[", as.name(s$name), iv$i)
       stmt <- call("<-", lhs, dsl_index(s$value, ctx$dims, n, iv$i))
       out <- c(out, list(if (n == 1L) stmt else dsl_loop(stmt, iv$i, n)))
@@ -2469,7 +2571,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
 
   # 未知數不在 data 裡，模式裡也沒有東西用到它：多半是忘了給資料
   used <- unique(unlist(lapply(stmts, \(s) {
-    c(all.vars(s$value), unlist(lapply(s$args, all.vars)),
+    c(all.vars(s$value), unlist(lapply(s$args, all.vars)), all.vars(s$lower), all.vars(s$upper),
       if (!is.null(s$mixture)) c(all.vars(s$mixture$weight), unlist(lapply(s$mixture$comps, all.vars))))
   })))
   unused <- vapply(stmts, \(s) s$kind == "stoch" && !isTRUE(s$standalone_ll) && is.null(data[[s$name]]) && !s$name %in% used, logical(1))

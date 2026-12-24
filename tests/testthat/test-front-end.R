@@ -1,0 +1,214 @@
+# 前端：敘述逐列計算，會改變意思的寫法要停下來或算對。對照值一律手寫
+lj <- function(m, d, values, ...) {
+  tr <- dsl_translate(m, d, ...)
+  dat <- utils::modifyList(d, tr$data)
+  ir_logjoint(ir_compile(tr$code, c(dat, tr$constants)), values)
+}
+set.seed(11)
+d8 <- list(x = round(rnorm(8), 2), y = round(rnorm(8), 2), g = rep(1:2, 4), n = 8L)
+
+test_that("functions that need the whole vector stop when they get model unknowns", {
+  bad <- c("cumsum(e)", "cumprod(e)", "rev(e)", "sort(e)", "rank(e)", "order(e)", "length(e)", "crossprod(e)",
+    "which.max(e)", "scale(e)", "diff(e)", "range(e)", "var(e)", "softmax(e)", "outer(e, e)", "b * cumsum(e)")
+  for (f in bad) {
+    m <- eval(substitute(jaba_model({
+      b ~ normal(0, 1)
+      e <- b * x
+      y ~ normal(F, 1, observed = TRUE)
+    }), list(F = str2lang(f))))
+    expect_error(dsl_translate(m, d8), "whole vector|not available", info = f)
+  }
+  # 函數藏在索引、混合成分、截斷界裡也一樣
+  expect_error(dsl_translate(jaba_model({
+    b ~ normal(0, 1, dim = 2)
+    y ~ mixture(0.5, normal(rev(b[g]), 1), normal(0, 1), observed = TRUE)
+  }), d8), "rev\\(\\)")
+  expect_error(dsl_translate(jaba_model({
+    b ~ normal(0, 1)
+    y ~ normal(foo(b * x), 1, observed = TRUE)
+  }), d8), "not a known function")
+})
+
+test_that("the same functions of data only are evaluated once on the full data", {
+  m <- jaba_model({
+    b ~ normal(0, 1)
+    th ~ normal(0, 1, dim = 2)
+    y ~ normal(b * cumsum(x) + th[rev(g)] + mean(x) + length(y) / 10 + 0.1 * (1:n), 1, observed = TRUE)
+  })
+  th <- c(0.3, -0.4)
+  mu <- 0.7 * cumsum(d8$x) + th[rev(d8$g)] + mean(d8$x) + 0.8 + 0.1 * (1:8)
+  expect_equal(lj(m, d8, list(b = 0.7, th = th)),
+    dnorm(0.7, log = TRUE) + sum(dnorm(th, log = TRUE)) + sum(dnorm(d8$y, mu, 1, log = TRUE)))
+  # 標籤不能算
+  m2 <- jaba_model({
+    th ~ normal(0, 1, dim = 2)
+    y ~ normal(th[rev(f)], 1, observed = TRUE)
+  })
+  expect_error(dsl_translate(m2, c(d8, list(f = factor(rep(c("a", "b"), 4))))), "compute it before the model")
+})
+
+test_that("functions of the user keep working; the ones that mix rows stop", {
+  myf <- function(z) z / (1 + abs(z))
+  shift <- function(z) z - mean(z)
+  m <- jaba_model({
+    b ~ normal(0, 1)
+    y ~ normal(myf(b * x), 1, observed = TRUE)
+  })
+  expect_match(paste(deparse(dsl_translate(m, d8)$code), collapse = ""), "myf(b * x[i])", fixed = TRUE)
+  expect_error(dsl_translate(jaba_model({
+    b ~ normal(0, 1)
+    y ~ normal(shift(b * x), 1, observed = TRUE)
+  }), d8), "element by element")
+  old <- options(jaba.ir.custom_funs = list(regf = function(a, k) a^2 + k, scalar_only = function(a) if (a > 0) a else 0))
+  on.exit(options(old))
+  m3 <- jaba_model({
+    b ~ normal(0, 1)
+    y ~ normal(regf(b * x, 2) + scalar_only(b), 1, observed = TRUE)
+  })
+  expect_equal(lj(m3, d8, list(b = 0.7)),
+    dnorm(0.7, log = TRUE) + sum(dnorm(d8$y, (0.7 * d8$x)^2 + 2 + 0.7, 1, log = TRUE)))
+})
+
+test_that("link functions with extra arguments are computed as R defines them", {
+  p01 <- list(x = c(0.2, 0.5, 0.9), y = c(0.1, -0.3, 0.8))
+  b <- 0.6
+  forms <- c("pnorm(x, b, 2)", "pnorm(x, sd = 2)", "pnorm(x, mean = b, lower.tail = FALSE)", "plogis(x, b, 2)",
+    "plogis(b * x, lower.tail = FALSE)", "qnorm(x, b, 2)", "qnorm(x, sd = b + 1, lower.tail = FALSE)", "qlogis(x, b, 2)",
+    "qlogis(x, lower.tail = FALSE)", "log(x, 2)", "log(x, base = b + 1)", "pnorm(q = x, b - 1, 2 + b)", "log10(x)")
+  for (f in forms) {
+    m <- eval(substitute(jaba_model({
+      b ~ normal(0, 1)
+      y ~ normal(F + 0 * b, 1, observed = TRUE)
+    }), list(F = str2lang(f))))
+    want <- dnorm(b, log = TRUE) + sum(dnorm(p01$y, eval(str2lang(f), list(x = p01$x, b = b)), 1, log = TRUE))
+    expect_equal(lj(m, p01, list(b = b)), want, info = f)
+  }
+  # 截斷界裡的也要改寫
+  mt <- jaba_model({
+    b ~ normal(0, 1)
+    y ~ normal(b, 1, lower = -pnorm(x, 1, 2) - 1, observed = TRUE)
+  })
+  lo <- -pnorm(p01$x, 1, 2) - 1
+  expect_equal(lj(mt, p01, list(b = b)), dnorm(b, log = TRUE) +
+    sum(dnorm(p01$y, b, 1, log = TRUE) - pnorm(lo, b, 1, lower.tail = FALSE, log.p = TRUE)))
+  bad <- c("pnorm(x, log.p = TRUE)" = "write log\\(pnorm", "pnorm(x, b, lower.tail = b)" = "TRUE or FALSE",
+    "exp(x, 2)" = "one argument", "pnorm(x, 1, 2, TRUE, FALSE, 3)" = "takes the arguments", "log(x, bas = 2)" = "takes the arguments")
+  for (f in names(bad)) {
+    m <- eval(substitute(jaba_model({
+      b ~ normal(0, 1)
+      y ~ normal(b * F, 1, observed = TRUE)
+    }), list(F = str2lang(f))))
+    expect_error(dsl_translate(m, p01), bad[[f]], info = f)
+  }
+})
+
+test_that("a range where a row needs one value stops; ranges in reducers and vector arguments work", {
+  for (f in c("b * x[1:n]", "b[1:2]", "th[g[1:n]]", "exp(x[2:n])")) {
+    m <- eval(substitute(jaba_model({
+      b ~ normal(0, 1, dim = 2)
+      th ~ normal(0, 1, dim = 2)
+      y ~ normal(F + th[g] * b[g], 1, observed = TRUE)
+    }), list(F = str2lang(f))))
+    expect_error(dsl_translate(m, d8), "gives several values where every row needs one", info = f)
+  }
+  X <- matrix(round(rnorm(24), 2), 8)
+  d <- c(d8, list(X = X, row = 1:8))
+  m <- jaba_model({
+    b ~ normal(0, 1, dim = 3)
+    y ~ normal(inprod(X[row, 1:2], b[1:2]) + sum(b[2:3]), 1, observed = TRUE)
+  })
+  b <- c(0.4, -0.2, 0.9)
+  mu <- drop(X[, 1:2] %*% b[1:2]) + sum(b[2:3])
+  expect_equal(lj(m, d, list(b = b)), sum(dnorm(b, log = TRUE)) + sum(dnorm(d$y, mu, 1, log = TRUE)))
+})
+
+test_that("a vector whose length is both the rows and the categories must be indexed", {
+  # 三列、三類：kk 是類別的分數，u 是每列的值；兩種讀法不同，不能猜
+  d <- list(y = c(1L, 3L, 2L), kk = c(0, 1, 2), row = 1:3)
+  mk <- function(e) eval(substitute(jaba_model({
+    a0 ~ normal(0, 1)
+    u ~ normal(0, 1, dim = 3)
+    y ~ categorical(logit = E, observed = TRUE)
+  }), list(E = str2lang(e))))
+  expect_error(dsl_translate(mk("a0 + kk * u"), d), "one value per row or one value per category")
+  a0 <- 0.3
+  u <- c(-0.5, 0.8, 1.1)
+  lc <- function(z, y) z[y] - log(sum(exp(z)))
+  prior <- dnorm(a0, log = TRUE) + sum(dnorm(u, log = TRUE))
+  # kk 逐類別、u 逐列
+  want1 <- prior + sum(vapply(1:3, \(i) lc(a0 + d$kk * u[i], d$y[i]), 1))
+  expect_equal(lj(mk("a0 + kk[1:3] * u[row]"), d, list(a0 = a0, u = u)), want1)
+  # kk 逐列、u 逐類別
+  want2 <- prior + sum(vapply(1:3, \(i) lc(a0 + d$kk[i] * u, d$y[i]), 1))
+  expect_equal(lj(mk("a0 + kk[row] * u[1:3]"), d, list(a0 = a0, u = u)), want2)
+  # 列數不同時沒有歧義
+  d4 <- list(y = c(1L, 3L, 2L, 2L), kk = c(0, 1, 2), row = 1:4, w = c(1, 2, 0, -1))
+  want3 <- prior + sum(vapply(1:4, \(i) lc(a0 + d4$kk * d4$w[i] + u, d4$y[i]), 1))
+  expect_equal(lj(mk("a0 + kk * w + u"), d4, list(a0 = a0, u = u)), want3)
+  # 兩列兩成分的混合權重
+  m2 <- jaba_model({
+    m1 ~ normal(0, 1)
+    y ~ mixture(w, normal(m1, 1), normal(3, 1), observed = TRUE)
+  })
+  d2 <- list(y = c(0.2, 2.5), w = c(0.3, 0.7), row = 1:2)
+  expect_error(dsl_translate(m2, d2), "one weight per component")
+  m2b <- jaba_model({
+    m1 ~ normal(0, 1)
+    y ~ mixture(w[1:2], normal(m1, 1), normal(3, 1), observed = TRUE)
+  })
+  expect_equal(lj(m2b, d2, list(m1 = 0.1)), dnorm(0.1, log = TRUE) +
+    sum(log(0.3 * dnorm(d2$y, 0.1) + 0.7 * dnorm(d2$y, 3))))
+})
+
+test_that("a sum over categories inside a vector argument is a sum, also when rows equal categories", {
+  d <- list(y = c(1L, 3L, 2L))
+  m <- jaba_model({
+    v ~ normal(0, 1, dim = 3)
+    y ~ categorical(p = exp(v) / sum(exp(v)), observed = TRUE)
+  })
+  v <- c(0.2, -0.3, 0.5)
+  p <- exp(v) / sum(exp(v))
+  expect_equal(lj(m, d, list(v = v)), sum(dnorm(v, log = TRUE)) + sum(log(p[d$y])))
+})
+
+test_that("axis names are checked in one-dimensional statements", {
+  coords <- list(person = 1:3, item = c("a", "b", "c"))
+  m <- jaba_model({
+    d ~ normal(0, 1, dim = "item")
+    th ~ normal(d, 1, dim = "person")
+    y ~ normal(th[p], 1, observed = TRUE)
+  })
+  dat <- list(y = c(0.1, 0.2, 0.3), p = 1:3, k = c(2L, 1L, 3L))
+  expect_error(dsl_translate(m, dat, coords = coords), "axis `item`|over `item`|the axis `item`")
+  m2 <- jaba_model({
+    d ~ normal(0, 1, dim = "item")
+    e ~ normal(0, 1, dim = "person")
+    mu <- d + e
+    y ~ normal(mu, 1, observed = TRUE)
+  })
+  expect_error(dsl_translate(m2, dat, coords = coords), "runs over")
+  m3 <- jaba_model({
+    d ~ normal(0, 1, dim = "item")
+    th ~ normal(d[k], 1, dim = "person")
+    y ~ normal(th, 1, observed = TRUE)
+  })
+  v <- list(d = c(0.1, 0.4, -0.2), th = c(1, 0, 0.5))
+  expect_equal(lj(m3, dat, v, coords = coords), sum(dnorm(v$d, log = TRUE)) + sum(dnorm(v$th, v$d[dat$k], 1, log = TRUE)) +
+    sum(dnorm(dat$y, v$th, 1, log = TRUE)))
+})
+
+test_that("indices are checked against the variable, with names", {
+  mk <- function(p) {
+    m <- jaba_model({
+      theta ~ normal(0, 1, dim = 3)
+      y ~ normal(theta[p], 1, observed = TRUE)
+    })
+    dsl_translate(m, list(p = p, y = c(0, 0, 0)))
+  }
+  expect_error(mk(c(1, NA, 2)), "`p` of `theta` in `y` has missing values")
+  expect_error(mk(c(1L, 0L, 3L)), "`p` of `theta` in `y` is 0, but elements are numbered from 1")
+  expect_error(mk(c(1, 2.5, 3)), "not a whole number")
+  expect_error(mk(c(1L, 2L, 4L)), "is 4, but `theta` has only 3 elements")
+  expect_error(mk(c(-1L, 2L, 3L)), "is -1")
+  expect_no_error(mk(c(3L, 1L, 3L)))
+})

@@ -24,7 +24,7 @@ ir_layer(
   bayes = FALSE
 )
 transform_values(ir, p, values = ir$values, with_jacobian = TRUE)
-ir_validate(ir)
+ir_validate(ir, layer = TRUE)
 }
 \arguments{
 \item{code}{A quoted \code{\{ ... \}} AST block.}
@@ -38,6 +38,19 @@ ir_validate(ir)
 \item{p}{Named numeric vector of unconstrained parameter values.}
 \item{values}{Optional list of current IR variable values.}
 \item{with_jacobian}{Logical; \code{FALSE} leaves the log-Jacobian of the transforms out (it is returned as 0).}
+\item{layer}{Logical; \code{TRUE} checks that the layers of \code{ir_layer()} are complete, and then the graph.
+\code{FALSE} checks the graph only, so it also works before \code{ir_layer()}.}
+}
+\section{Checks}{
+\code{ir_compile()} stops before any computation when
+\itemize{
+\item an index is \code{NA}, 0, negative, not a whole number, or larger than the variable;
+\item an element depends on itself, directly or through other elements (a chain such as \code{x[t - 1]} is fine);
+\item an element is defined twice, or a row reads an element that no row and no data define;
+\item a row with one value gets a parameter with several values.
+}
+The message names the variable and the rows. \code{ir_validate()} runs the checks of the graph again on an IR that was
+changed after it was compiled.
 }
 \value{
 An IR object containing declarations, variable table, topological order, row-level dependency graph, and (after \code{ir_layer()}) layer and transform plans.
