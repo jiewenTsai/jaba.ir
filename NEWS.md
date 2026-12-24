@@ -1,3 +1,30 @@
+# jaba.ir 0.6.0 (development)
+
+- `jaba_model()` objects have a `print()` method: the number of statements and the code, in place of the raw list.
+- `%||%` is no longer exported (it is in base R since 4.4.0, which the package requires).
+
+- `dsl_translate()` returns `labels`: for each variable, the labels of each axis, taken from the levels of the
+  factor that indexes it or from `coords`. Backends use them to name parameter elements (`a[q01]` instead of
+  `a[1]`). An axis indexed by two factors with different levels has no labels.
+
+- Two packages that use jaba.ir are renamed: the RTMB engine jaba is now jaba.rtmb, and jaba.cond is now jaba.
+  jaba.ir looks for the density and function tables of the RTMB engine in the namespace `jaba.rtmb`.
+
+* Drawing: `ir_graph_data()`, `ir_mermaid()`, `ir_dot()` and `ir_plot()` turn a compiled model into a node and an
+  edge table and write them as Mermaid text, Graphviz DOT text or a base R plot. Views: `"dag"`, `"moral"` (the DAG
+  plus the edges between unknown variables that meet in one declaration) and `"plan"` (the DAG labelled and coloured
+  by how each variable is handled). The base plot orders the nodes of a layer to reduce crossings. Another package
+  can pass graph data of its own, with its own roles, colours, shapes and edge labels; jaba and jaba.code do.
+* The graph plan no longer carries the IR. It keeps the declaration order and the dimensions of the variables
+  (`decl_order`, `var_dims`), which is all the drawing reads. Carrying the IR kept the whole of it alive in every
+  compiled model: a jaba model with 600 000 response rows went from 19 MB to 115 MB.
+* `|> variational()` is another name for `|> vi()`; both are stored as the rule `"vi"`.
+* `ir_graph_plan()` also returns `cse`, a table of shared subexpressions (`ir_cse()`), and its elimination tree
+  recognises `bifactor_multi` and `nested_tree` (`ir_detect_bifactor_multi()`, `ir_detect_nested_tree()`). These are
+  detections: the backends use `bifactor_multi`; nothing evaluates the shared subexpressions once yet.
+* The error for a latent variable that is in no layer has the class `jaba_no_layer` and lists the variables in
+  `vars`, so that a backend can say it in the words of the model language.
+
 # jaba.ir 0.5.1
 
 Brings the 0.4.1 and 0.4.2 work (developed beside 0.5.0) onto 0.5.0.

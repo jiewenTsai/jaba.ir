@@ -1,5 +1,5 @@
 # 宣告級別靜態計算圖計畫 ir_graph_plan() 與符號表達式特徵（零 jitter_values 數值猜測、百萬列 O(#decls)）
-# 一次服務 jaba、jaba.torch、jaba.cond 三個前端。
+# 一次服務 jaba、jaba.torch、jaba 三個前端。
 
 # ---- 1. 符號 AST 化簡與決定性節點展開（不改寫原始 ir$decls） ----
 
@@ -535,7 +535,7 @@ ir_decl_single_elem_map <- function(ir, k, v, expanded_args = NULL) {
 
 # ---- 4. 靜態稀疏型樣 ir_sparsity_pattern() ----
 
-# 計算變數級別（或區塊／元素級別）靜態共現鄰接矩陣（供 lumos::colour_make 與 jaba.cond::marginal_pattern 共用）
+# 計算變數級別（或區塊／元素級別）靜態共現鄰接矩陣（供 lumos::colour_make 與 jaba::marginal_pattern 共用）
 ir_sparsity_pattern <- function(ir, vars = NULL, active_decls = NULL) {
   if (is.null(vars)) vars <- ir_unknown_vars(ir)
   p <- length(vars)
@@ -688,13 +688,19 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
   }), est_vars)
   for (v in est_vars) var_readers[[v]] <- stoch_ks[var_readers[[v]]]
 
-  # 5. 單位潛在變數消去樹（none / independent_1d / mvnormal / discrete_1d / discrete_joint / markov / bifactor / product）
-  elim_tree <- ir_build_elim_tree(ir, quad_vars, enum_vars, unit_vi_vars, est_vars, dt$templates)
+  # 5. 單位潛在變數消去樹（none / independent_1d / mvnormal / discrete_1d / discrete_joint / markov / bifactor / bifactor_multi / nested_tree / product）
+  elim_tree <- ir_build_elim_tree(ir, quad_vars, enum_vars, unit_vi_vars, est_vars, dt$templates, psi_vars = psi_vars)
 
   # 6. 外層參數的靜態變數級稀疏型樣
   nz_pattern <- ir_sparsity_pattern(ir, vars = outer_params, active_decls = active_decls)
 
+  # 7. 共用子表達式（CSE）靜態偵測表
+  cse <- ir_cse(ir, templates = dt$templates, decl_scope = decl_scope)
+
   structure(list(
+    # 畫圖用的小表（宣告順序、每個變數的維度）。不夾帶整份 IR：jaba 會把 IR 瘦身，夾帶會讓瘦身失效
+    decl_order = ir$order,
+    var_dims = lapply(ir$vars, `[[`, "dims"),
     est_vars = est_vars,
     data_vars = data_vars,
     rules = norm_rules,
@@ -704,6 +710,7 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
       quadrature = quad_vars,
       enumerate = enum_vars,
       vi = vi_vars,
+      psi = psi_vars,
       unit_latents = unit_latents
     ),
     decls = decl_info,
@@ -715,13 +722,209 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
     transforms = transforms,
     determ = dt,
     elim_tree = elim_tree,
-    nz_pattern = nz_pattern
+    nz_pattern = nz_pattern,
+    cse = cse
   ), class = "jaba_ir_graph_plan")
 }
 
-ir_build_elim_tree <- function(ir, quad_vars, enum_vars, vi_vars, est_vars, templates) {
+# ---- 6. 靜態共用子表達式消除（CSE）偵測 ir_cse() ----
+
+ir_ast_key <- function(e) {
+  if (is.name(e)) return(as.character(e))
+  if (is.numeric(e) || is.logical(e) || is.character(e)) return(paste(deparse(e, width.cutoff = 500L), collapse = ""))
+  if (!is.call(e)) return(paste(deparse(e, width.cutoff = 500L), collapse = ""))
+  fn <- if (is.name(e[[1L]])) as.character(e[[1L]]) else ir_ast_key(e[[1L]])
+  args <- lapply(as.list(e)[-1L], \(a) if (identical(a, quote(expr = ))) "" else ir_ast_key(a))
+  # 交換律二元算子正規化排序，讓 a + b 與 b + a、a * b 與 b * a 命中同一個鍵
+  if (fn %in% c("+", "*") && length(args) == 2L && args[[1L]] > args[[2L]]) {
+    args <- list(args[[2L]], args[[1L]])
+  }
+  paste0(fn, "(", paste(unlist(args), collapse = ","), ")")
+}
+
+ir_ast_size <- function(e) {
+  if (!is.call(e)) return(1L)
+  fn <- if (is.name(e[[1L]])) as.character(e[[1L]]) else ""
+  if (fn == "[") return(1L)
+  1L + sum(vapply(as.list(e)[-1L], \(a) if (identical(a, quote(expr = ))) 0L else ir_ast_size(a), integer(1)))
+}
+
+ir_cse <- function(ir, templates = ir_determ_templates(ir)$templates, decl_scope = NULL, min_size = 3L, min_count = 2L) {
+  hits <- new.env(parent = emptyenv())
+  visit <- function(e, k) {
+    if (!is.call(e)) return(invisible(NULL))
+    fn <- if (is.name(e[[1L]])) as.character(e[[1L]]) else ""
+    if (fn %in% c("[", "(", "c", ":")) {
+      if (fn == "(") visit(e[[2L]], k)
+      return(invisible(NULL))
+    }
+    sz <- ir_ast_size(e)
+    if (sz >= min_size) {
+      key <- ir_ast_key(e)
+      if (!exists(key, envir = hits, inherits = FALSE)) {
+        assign(key, list(key = key, expr = e, size = sz, count = 1L, decls = k,
+          vars = all.vars(e)), envir = hits)
+      } else {
+        rec <- get(key, envir = hits, inherits = FALSE)
+        rec$count <- rec$count + 1L
+        rec$decls <- unique(c(rec$decls, k))
+        assign(key, rec, envir = hits)
+      }
+    }
+    for (i in seq_along(e)[-1L]) {
+      a <- e[[i]]
+      if (!is.null(a) && !identical(a, quote(expr = ))) visit(a, k)
+    }
+  }
+  for (k in ir$order) {
+    d <- ir$decls[[k]]
+    rhs_list <- if (identical(d$type, "stoch")) {
+      a <- as.list(d$rhs)[-1L]
+      a[!startsWith(names(a) %||% character(), ".")]
+    } else {
+      list(d$rhs)
+    }
+    for (e in rhs_list) {
+      e_s <- ir_ast_simplify(ir_inline_expr(ir, e, templates = templates, expand_ranges = FALSE))
+      visit(e_s, k)
+    }
+  }
+  keys <- ls(hits, all.names = TRUE)
+  out <- list()
+  for (key in keys) {
+    rec <- get(key, envir = hits, inherits = FALSE)
+    if (rec$count >= min_count) {
+      rec$scope <- if (!is.null(decl_scope)) unique(decl_scope[rec$decls]) else character()
+      rec$text <- paste(deparse(rec$expr, width.cutoff = 500L), collapse = "")
+      out[[length(out) + 1L]] <- rec
+    }
+  }
+  if (length(out) > 1L) {
+    ord <- order(-vapply(out, `[[`, integer(1), "count"), -vapply(out, `[[`, integer(1), "size"))
+    out <- out[ord]
+  }
+  out
+}
+
+# ---- 7. 多層巢狀樹與多特定因素雙因子消去樹偵測 ----
+
+ir_detect_bifactor_multi <- function(ir, cont_lat, est_vars, templates) {
+  if (length(cont_lat) < 3L) return(NULL)
+  n_el <- vapply(cont_lat, \(v) prod(ir$vars[[v]]$dims), numeric(1))
+  # 尋找唯一最小（一般因素 g）與多個較大或同大特定因素 s_1, ..., s_M
+  g_idx <- which.min(n_el)
+  gen <- cont_lat[g_idx]
+  specs <- setdiff(cont_lat, gen)
+  # 先驗皆為常數常態
+  for (v in cont_lat) {
+    rows_v <- ir_var_rows(ir, v)
+    ks_v <- unique(ir$row_decl[rows_v[ir$row_stoch[rows_v]]])
+    if (length(ks_v) != 1L || !ir_prior_constant(ir, ks_v, est_vars, templates)) return(NULL)
+  }
+  stoch_ks <- which(vapply(ir$decls, \(d) identical(d$type, "stoch") && !d$target %in% cont_lat, logical(1)))
+  leaves <- list()
+  for (sp in specs) {
+    n_sp <- prod(ir$vars[[sp]]$dims)
+    person <- rep(NA_integer_, n_sp)
+    used_ks <- integer()
+    for (k in stoch_ks) {
+      d <- ir$decls[[k]]
+      da <- lapply(ir_dist_args(d), \(e) ir_inline_expr(ir, e, templates = templates, expand_ranges = FALSE))
+      vs <- unique(unlist(lapply(da, all.vars)))
+      if (!(sp %in% vs)) next
+      # 不得與其他特定因素在同一宣告耦合
+      if (any(setdiff(specs, sp) %in% vs) || !(gen %in% vs) || identical(d$dist, "dmnorm")) return(NULL)
+      es <- ir_decl_single_elem_map(ir, k, sp, da)
+      eg <- ir_decl_single_elem_map(ir, k, gen, da)
+      if (is.null(es) || is.null(eg) || anyNA(es) || anyNA(eg)) return(NULL)
+      pairs <- unique(cbind(es, eg))
+      if (anyDuplicated(pairs[, 1L])) return(NULL)
+      old <- person[pairs[, 1L]]
+      if (any(!is.na(old) & old != pairs[, 2L])) return(NULL)
+      person[pairs[, 1L]] <- pairs[, 2L]
+      used_ks <- c(used_ks, k)
+    }
+    if (length(used_ks) == 0L || anyNA(person)) return(NULL)
+    leaves[[sp]] <- list(spec = sp, person = as.integer(person), n_units = as.integer(n_sp), decls = used_ks)
+  }
+  list(kind = "bifactor_multi", gen = gen, specs = specs, n_person = as.integer(n_el[g_idx]),
+    leaves = leaves, vars = c(gen, specs), has_discrete = FALSE, cont_vars = c(gen, specs), disc_vars = character())
+}
+
+ir_detect_nested_tree <- function(ir, all_lat, templates) {
+  if (length(all_lat) < 2L) return(NULL)
+  # 檢查每個潛在變數的先驗是否直接讀到單一上層潛在變數（構成樹狀階層 school -> class -> student）
+  parent_of <- stats::setNames(rep(NA_character_, length(all_lat)), all_lat)
+  parent_map <- list()
+  for (v in all_lat) {
+    rows_v <- ir_var_rows(ir, v)
+    ks_v <- unique(ir$row_decl[rows_v[ir$row_stoch[rows_v]]])
+    if (length(ks_v) != 1L) return(NULL)
+    d <- ir$decls[[ks_v]]
+    da <- lapply(ir_dist_args(d), \(e) ir_inline_expr(ir, e, templates = templates, expand_ranges = FALSE))
+    ps <- intersect(unique(unlist(lapply(da, all.vars))), setdiff(all_lat, v))
+    if (length(ps) > 1L) return(NULL)
+    if (length(ps) == 1L) {
+      p <- ps[1L]
+      ev <- ir_decl_single_elem_map(ir, ks_v, p, da)
+      if (is.null(ev) || anyNA(ev)) return(NULL)
+      parent_of[[v]] <- p
+      parent_map[[v]] <- as.integer(ev)
+    }
+  }
+  roots <- names(parent_of)[is.na(parent_of)]
+  if (length(roots) != 1L || all(is.na(parent_of))) return(NULL)
+  # 算每個節點深度（root = 1, child = 2, ...），同時擋環
+  depth <- stats::setNames(rep(NA_integer_, length(all_lat)), all_lat)
+  depth[[roots[1L]]] <- 1L
+  for (step in seq_along(all_lat)) {
+    changed <- FALSE
+    for (v in all_lat) {
+      if (is.na(depth[[v]]) && !is.na(parent_of[[v]]) && !is.na(depth[[parent_of[[v]]]])) {
+        depth[[v]] <- depth[[parent_of[[v]]]] + 1L
+        changed <- TRUE
+      }
+    }
+    if (!changed) break
+  }
+  if (anyNA(depth)) return(NULL)
+  n_levels <- max(depth)
+  # 由下而上消去順序（葉節點優先，最後消去根節點）
+  ord <- names(sort(depth, decreasing = TRUE))
+  edges <- data.frame(
+    child = names(parent_of)[!is.na(parent_of)],
+    parent = unname(parent_of[!is.na(parent_of)]),
+    stringsAsFactors = FALSE
+  )
+  list(
+    kind = "nested_tree",
+    root = roots[1L],
+    n_levels = as.integer(n_levels),
+    depth = depth,
+    order = ord,
+    edges = edges,
+    parent_map = parent_map,
+    vars = ord
+  )
+}
+
+ir_build_elim_tree <- function(ir, quad_vars, enum_vars, vi_vars, est_vars, templates, psi_vars = character()) {
   cont_lat <- unique(c(quad_vars, vi_vars))
   all_lat <- unique(c(cont_lat, enum_vars))
+  all_hier <- unique(c(all_lat, psi_vars))
+  if (length(all_lat) == 0L && length(psi_vars) < 2L) {
+    return(list(kind = "none", vars = character(), has_discrete = FALSE, cont_vars = character(), disc_vars = character()))
+  }
+  # 多層巢狀連續潛在階層（含 2 層與 3+ 層，例如 school -> class -> student；排除混合離散 enumerate 以免覆蓋 HO-DINA product）
+  if (length(all_hier) >= 2L && length(enum_vars) == 0L) {
+    nt <- ir_detect_nested_tree(ir, all_hier, templates)
+    if (!is.null(nt)) {
+      nt$has_discrete <- FALSE
+      nt$cont_vars <- nt$vars
+      nt$disc_vars <- character()
+      return(nt)
+    }
+  }
   if (length(all_lat) == 0L) {
     return(list(kind = "none", vars = character(), has_discrete = FALSE, cont_vars = character(), disc_vars = character()))
   }
@@ -738,6 +941,10 @@ ir_build_elim_tree <- function(ir, quad_vars, enum_vars, vi_vars, est_vars, temp
       bf$disc_vars <- character()
       return(bf)
     }
+  }
+  if (length(cont_lat) >= 3L && length(enum_vars) == 0L) {
+    bfm <- ir_detect_bifactor_multi(ir, cont_lat, est_vars, templates)
+    if (!is.null(bfm)) return(bfm)
   }
   if (length(all_lat) == 1L && length(enum_vars) == 1L) {
     v <- enum_vars[1L]

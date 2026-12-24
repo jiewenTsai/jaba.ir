@@ -11,8 +11,8 @@ test_that("double_exponential() lowers to dald(mu, sigma / 2, tau = 0.5)", {
 })
 
 test_that("the IR row density of double_exponential() is the Laplace density", {
-  skip_if_not_installed("jaba")
-  ns <- asNamespace("jaba")
+  skip_if_not_installed("jaba.rtmb")
+  ns <- asNamespace("jaba.rtmb")
   skip_if(is.null(get0("vec_dist", ns)$dald), "jaba has no dald density")
   m <- jaba_model({
     b ~ double_exponential(0.3, 0.7)

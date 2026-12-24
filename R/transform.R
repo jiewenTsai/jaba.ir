@@ -19,7 +19,7 @@ ir_dist_support <- function(dist) {
   c(-Inf, Inf)
 }
 
-# 純量／向量的邊界雙射原語（供 jaba.ir、jaba.cond、jaba.torch 共用）
+# 純量／向量的邊界雙射原語（供 jaba.ir、jaba、jaba.torch 共用）
 ir_to_free <- function(x, support) {
   lo <- support[1L]
   hi <- support[2L]

@@ -34,8 +34,36 @@
 \alias{ordered_blocks}
 \alias{scc_topo}
 \alias{value_tr}
+\alias{ir_auto_layers}
+\alias{ir_cat_deps}
+\alias{ir_cse}
+\alias{ir_detect_bifactor}
+\alias{ir_discrete_dists}
+\alias{ir_dist_support}
+\alias{ir_expand_ranges}
+\alias{ir_fill_inits}
+\alias{ir_from_free}
+\alias{ir_graph_plan}
+\alias{ir_in_open_support}
+\alias{ir_inline_expr}
+\alias{ir_linear_form}
+\alias{ir_log_jacobian}
+\alias{ir_positive_dists}
+\alias{ir_prior_constant}
+\alias{ir_prior_roles}
+\alias{ir_prior_scale}
+\alias{ir_product_factors}
+\alias{ir_rasch_trait}
+\alias{ir_scale_trait}
+\alias{ir_sparsity_pattern}
+\alias{ir_to_free}
+\alias{ir_unit_labels}
+\alias{ir_unknown_vars}
+\alias{ir_var_support}
+\alias{ir_var_transform}
 \title{Low-Level DSL, Graph IR, Layer, and AST Lowering Helpers}
 \description{
-Exported Layer 1 compiler helpers consumed by downstream compute backends (\pkg{jaba} and \pkg{jaba.torch}).
+Exported Layer 1 compiler helpers consumed by the engine packages (\pkg{jaba.rtmb}, \pkg{jaba.torch}, \pkg{jaba} and \pkg{jaba.code}).
+They are exported so that those packages can call them, and are not part of the interface for writing models: their arguments may change between versions. The comments above each function in the source say what it takes and returns.
 }
 \keyword{internal}

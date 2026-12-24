@@ -60,6 +60,22 @@ jaba_model <- function(expr) {
   structure(list(expr = substitute(expr), env = parent.frame(), inference = list()), class = "jaba_dsl")
 }
 
+# 印出模型：幾行敘述、原始碼、dsl_set_inference() 改過的積分方法
+#' @export
+print.jaba_dsl <- function(x, ...) {
+  body <- x$expr
+  stmts <- if (is.call(body) && identical(body[[1L]], as.name("{"))) as.list(body)[-1L] else list(body)
+  n_stoch <- sum(vapply(stmts, \(st) is.call(st) && identical(st[[1L]], as.name("~")), logical(1)))
+  cat(sprintf("jaba model: %d statements (%d with `~`, %d deterministic)\n", length(stmts), n_stoch,
+    length(stmts) - n_stoch))
+  for (st in stmts) cat(paste0("  ", deparse(st, width.cutoff = 100L)), sep = "\n")
+  if (length(x$inference) > 0L) {
+    cat("inference set with dsl_set_inference():", paste(names(x$inference), collapse = ", "), "\n")
+  }
+  cat("Not checked against data yet: the engine does that when it is given `data`.\n")
+  invisible(x)
+}
+
 #' Define a jaba model blueprint (deprecated)
 #'
 #' Deprecated alias of [jaba_model()]. Use [jaba_model()] in new code.
@@ -259,9 +275,13 @@ dsl_methods <- list(
   grid = list(latent = "grid", args = "nodes"),
   laplace = list(latent = "laplace", args = character()),
   enumerate = list(latent = "sum", args = character()),
+  variational = list(latent = "laplace", args = c("method", "q", "S")),
   vi = list(latent = "laplace", args = c("method", "q", "S")),
   latent = list(latent = "auto", args = character())
 )
+dsl_method_canonical <- function(name) {
+  if (identical(name, "variational")) "vi" else name
+}
 dsl_integrate_alias <- c(quadrature = "quadrature", grid = "grid", laplace = "laplace", sum = "enumerate")
 dsl_cut_args <- c("se", "draws", "feedback", "seed", "mode", "from")
 dsl_cut_se_choices <- c("auto", "corrected", "sandwich", "md", "naive")
@@ -294,7 +314,7 @@ dsl_method <- function(m, name, strict = TRUE) {
     takes <- if (length(spec$args) == 0L) "no arguments" else paste0(spec$args, " =", collapse = ", ")
     stop(sprintf("jaba_model: %s() takes %s", fn, takes), call. = FALSE)
   }
-  list(name = fn, args = args)
+  list(name = dsl_method_canonical(fn), args = args)
 }
 
 # 任意順序剝離可組合管線修飾子：fix / tie / ordered / cut / censor / method
@@ -389,7 +409,7 @@ dsl_parse_inference_spec <- function(spec, var) {
       stop(sprintf("jaba_model: unknown inference strategy `%s` for `%s`; choose from %s or \"fixed\"",
         spec, var, paste(names(dsl_methods), collapse = ", ")), call. = FALSE)
     }
-    return(list(name = spec, args = list()))
+    return(list(name = dsl_method_canonical(spec), args = list()))
   }
   if (is.list(spec) && length(spec) >= 1L) {
     nm <- names(spec) %||% rep("", length(spec))
@@ -417,7 +437,7 @@ dsl_parse_inference_spec <- function(spec, var) {
       takes <- if (length(allowed) == 0L) "no arguments" else paste0(allowed, " =", collapse = ", ")
       stop(sprintf("jaba_model: inference strategy %s for `%s` takes %s", strat, var, takes), call. = FALSE)
     }
-    return(list(name = strat, args = rest, evaluated = TRUE))
+    return(list(name = dsl_method_canonical(strat), args = rest, evaluated = TRUE))
   }
   stop(sprintf("jaba_model: invalid inference spec for `%s`", var), call. = FALSE)
 }
@@ -690,7 +710,7 @@ dsl_match <- function(rhs) {
 
 # 內建的分配加上使用者登記的。登記的方式是 options(jaba.ir.custom_dists = list(名稱 = 引數名稱的向量))，
 # 只收每列一個數、引數都是純量的分配，翻成 IR 的 d_<名稱>(引數 = ...)。
-# 密度不在 jaba.ir 裡：後端要認得 d_<名稱>（jaba.cond 用 cond_distribution() 登記）
+# 密度不在 jaba.ir 裡：後端要認得 d_<名稱>（jaba 用 cond_distribution() 登記）
 dsl_dist_table <- function() {
   custom <- getOption("jaba.ir.custom_dists", list())
   if (length(custom) == 0L) return(dsl_dists)
@@ -890,6 +910,39 @@ dsl_index <- function(e, dims, n, i, in_red = FALSE) {
   e
 }
 
+# 記下變數某一軸的標籤：索引它的因子的水準，或 coords 的座標。同一軸被兩組不同的標籤索引時作廢（NA），
+# 之後照整數命名。因子的整數碼照水準的順序（預設是字母順序），不一定是資料裡出現的順序，
+# 所以 a[1] 是哪一題要看水準，後端用這份標籤把元素叫成 a[水準]
+dsl_note_labels <- function(ctx, v, ax, lv) {
+  cur <- ctx$axis_labels[[v]] %||% list()
+  key <- as.character(ax)
+  old <- cur[[key]]
+  cur[[key]] <- if (is.null(old) || identical(old, as.character(lv))) as.character(lv) else NA_character_
+  ctx$axis_labels[[v]] <- cur
+  invisible(NULL)
+}
+
+# 每個變數每一軸的標籤（沒有就是 NULL）。長度要等於那一軸的大小，而且不重複，否則不用
+dsl_axis_labels <- function(ctx) {
+  out <- list()
+  vars <- unique(c(names(ctx$axis_labels), names(ctx$dim_names)))
+  for (v in vars) {
+    d <- ctx$dims[[v]]
+    if (is.null(d)) next
+    lab <- vector("list", length(d))
+    for (a in seq_along(d)) {
+      l <- ctx$axis_labels[[v]][[as.character(a)]]
+      cn <- ctx$dim_names[[v]]
+      if (is.null(l) && !is.null(cn) && length(cn) >= a && !is.null(ctx$coords) && !is.null(ctx$coords[[cn[a]]])) {
+        l <- as.character(ctx$coords[[cn[a]]])
+      }
+      if (is.character(l) && !anyNA(l) && length(l) == d[a] && !anyDuplicated(l)) lab[[a]] <- l
+    }
+    if (any(!vapply(lab, is.null, logical(1)))) out[[v]] <- lab
+  }
+  out
+}
+
 # 將索引處的 factor / character 資料向量對齊 coords 座標軸（避免 alphabetical factor 置換與非數值索引退化）
 dsl_map_coord_idx <- function(e, ctx) {
   if (!is.call(e)) return(e)
@@ -922,6 +975,7 @@ dsl_map_coord_idx <- function(e, ctx) {
               ctx$mapped_coord_of[[nm]] <- lvls
               ctx$overrides[[nm]] <- as.integer(mapped)
               ctx$env[[nm]] <- as.integer(mapped)
+              dsl_note_labels(ctx, v, ax, lvls)
             } else if (is.character(raw_col)) {
               stop(sprintf("jaba_model: character index `%s` into `%s` requires `coords = list(...)` and a named coordinate dimension on `%s`",
                 nm, v, v), call. = FALSE)
@@ -931,6 +985,7 @@ dsl_map_coord_idx <- function(e, ctx) {
                 ctx$overrides[[nm]] <- as.integer(raw_col)
                 ctx$env[[nm]] <- as.integer(raw_col)
               }
+              dsl_note_labels(ctx, v, ax, levels(raw_col))
             }
           }
         }
@@ -2038,6 +2093,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   ctx$coords <- coords
   ctx$orig_data <- data
   ctx$mapped_coord_of <- list()
+  ctx$axis_labels <- list()
   ctx$overrides <- list()
   ctx$dims <- lapply(data, \(x) as.integer(dim(x) %||% length(x)))
   ctx$dim_names <- list()
@@ -2494,6 +2550,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
     cut = cut_out,
     coords = coords,
     dim_names = ctx$dim_names,
+    labels = dsl_axis_labels(ctx),
     data = utils::modifyList(ctx$overrides, overrides)
   )
 }
