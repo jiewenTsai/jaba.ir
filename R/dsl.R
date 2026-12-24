@@ -1438,7 +1438,8 @@ dsl_broadcast_arg <- function(e, target_name, target_dims, target_dnames, idx_va
       ctx$dims[[nm]] <- 1L
       return(as.name(nm))
     }
-    if (!is.call(x) || identical(x[[1]], as.name("["))) return(x)
+    # 彙總函數裡的名稱是整個向量，不對到某一軸
+    if (!is.call(x) || identical(x[[1]], as.name("[")) || dsl_is_reducer(x)) return(x)
     for (m in seq_along(x)[-1]) {
       if (!dsl_is_empty(x[[m]])) x[[m]] <- bc(x[[m]])
     }

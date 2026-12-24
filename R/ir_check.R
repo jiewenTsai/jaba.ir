@@ -173,8 +173,10 @@ ir_check_defined <- function(ir, inits = list()) {
     at <- which(ir$reads$var == v)
     at <- at[none[ir$reads$elem[at]]]
     if (length(at) == 0L) next
-    stop(sprintf("jaba: `%s` is read in `%s`, but no statement gives it a distribution or a value",
-      ir_elem_names(ir, v, ir$reads$elem[at[1]]), deparse1(ir$decls[[ir$row_decl[ir$reads$row[at[1]]]]]$code)), call. = FALSE)
+    how <- if (any(ir$row_stoch[ir$def[[v]]], na.rm = TRUE)) "has no prior" else "never defined"
+    stop(sprintf("jaba: %s is used in the model but %s, unlike other elements of `%s`: %s",
+      ir_elem_names(ir, v, ir$reads$elem[at[1]]), how, v,
+      deparse1(ir$decls[[ir$row_decl[ir$reads$row[at[1]]]]]$code)), call. = FALSE)
   }
   invisible(TRUE)
 }

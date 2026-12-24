@@ -68,14 +68,19 @@ test_that("reading an element that no statement defines stops", {
     y ~ dnorm(b[k, 1], 1)
   })
   expect_no_error(ir_compile(code, list(k = 3L, y = 0)))
-  expect_error(ir_compile(code, list(k = 4L, y = 0)), "`b\\[4, 1\\]` is read in .* no statement")
-  expect_error(ir_compile(code, list(k = 4L, y = 0), list(b = matrix(0, 3, 2))), "`b\\[4, 1\\]` is read in .* no statement")
+  expect_error(ir_compile(code, list(k = 4L, y = 0)), "b\\[4, 1\\] is used in the model but has no prior")
+  expect_error(ir_compile(code, list(k = 4L, y = 0), list(b = matrix(0, 3, 2))), "b\\[4, 1\\] is used in the model but has no prior")
   # 起始值給了固定的元素：可以讀
   start <- quote({
     for (t in 2:4) x[t] ~ dnorm(x[t - 1], 1)
   })
   expect_no_error(ir_compile(start, list(), list(x = c(0, 0, 0, 0))))
-  expect_error(ir_compile(start, list()), "`x\\[1\\]` is read")
+  expect_error(ir_compile(start, list()), "x\\[1\\] is used in the model but has no prior")
+  # 決定性的變數只定義了一部分
+  expect_error(ir_compile(quote({
+    mu[1] <- 3
+    for (i in 1:2) y[i] ~ dnorm(mu[g[i]], 1)
+  }), list(g = 1:2, y = c(0, 1))), "mu\\[2\\] is used in the model but never defined")
 })
 
 test_that("ir_compile() refuses indices that do not exist", {

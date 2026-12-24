@@ -229,6 +229,21 @@ test_that("a sum over the rows is not taken for one value per row", {
   expect_error(dsl_translate(mk("sum(X %*% a)"), d), "v <- X %*% a", fixed = TRUE)
 })
 
+test_that("a sum in a statement with two axes is the sum of the whole vector", {
+  M <- matrix(c(0.1, 0.5, -0.3, 1, 0.2, 0), 3)
+  d <- list(z = c(1, 2, 4), y = c(0.1, -0.2), r = c(1L, 3L), k = c(2L, 1L))
+  # sum(a) 以前變成 a[j]，sum(z) 變成 z[i]
+  m <- jaba_model({
+    a ~ normal(0, 1, dim = 2)
+    m ~ normal(sum(a) + 0.1 * sum(z) + a, 1, dim = c(3, 2))
+    y ~ normal(m[r, k], 1, observed = TRUE)
+  })
+  a <- c(0.4, -0.9)
+  mu <- -0.5 + 0.7 + matrix(a, 3, 2, byrow = TRUE)
+  expect_equal(lj(m, d, list(a = a, m = M)), sum(dnorm(a, log = TRUE)) + sum(dnorm(M, mu, 1, log = TRUE)) +
+    sum(dnorm(d$y, M[cbind(d$r, d$k)], 1, log = TRUE)))
+})
+
 test_that("functions of the stats package work on data", {
   m <- jaba_model({
     b ~ normal(0, 1)
@@ -236,6 +251,10 @@ test_that("functions of the stats package work on data", {
   })
   expect_equal(lj(m, d8, list(b = 0.4)), dnorm(0.4, log = TRUE) +
     sum(dnorm(d8$y, 0.4 * (d8$x - median(d8$x)) / sd(d8$x), 1, log = TRUE)))
+  expect_error(dsl_translate(jaba_model({
+    b ~ normal(0, 1)
+    y ~ normal(b * rnorm(8), 1, observed = TRUE)
+  }), d8), "draws random numbers")
 })
 
 test_that("dim of an observed variable is checked and names its axis", {

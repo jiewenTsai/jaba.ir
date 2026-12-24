@@ -204,9 +204,15 @@ dsl_check_funs <- function(e, ctx, where, in_red = FALSE, in_idx = FALSE) {
   paste0(dsl_reducers, "()", collapse = ", ")), call. = FALSE)
 }
 
+dsl_random_funs <- c("sample", "sample.int", paste0("r", c("norm", "unif", "exp", "gamma", "beta", "binom", "pois", "t", "chisq",
+  "cauchy", "logis", "lnorm", "nbinom", "geom", "hyper", "weibull", "f", "multinom", "Wishart", "signrank", "wilcox")))
+
 # 只用到資料、但不是逐元素的函數：在整份資料上算一次，存成常數，回傳它的名稱（長度 1 時直接回傳數字）
 dsl_fold <- function(e, ctx, where, fn) {
   advice <- sprintf("compute it before the model and give the result in `data`: %s", deparse1(e))
+  if (any(all.names(e) %in% dsl_random_funs)) {
+    stop(sprintf("jaba_model: `%s` in `%s` draws random numbers; %s", deparse1(e), where, advice), call. = FALSE)
+  }
   raw <- vapply(all.vars(e), \(v) is.character(ctx$env[[v]]) || is.factor(ctx$env[[v]]), logical(1))
   if (any(raw)) {
     stop(sprintf("jaba_model: `%s()` in `%s` is applied to the labels in `%s`; %s", fn, where, names(raw)[raw][1], advice), call. = FALSE)

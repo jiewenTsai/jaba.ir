@@ -11,6 +11,7 @@ Models that were computed wrong without a message now stop, or are computed righ
 - A range where a row needs one value (`y ~ normal(b[1:3], 1)`) stops. Ranges in `sum()` and in vector arguments work.
 - `sum(a[p])`, `mean(a[p])` and `sum(X %*% a)` gave the value of one row, not the sum or mean over all rows. They now
   stop: give the vector a name first (`v <- a[p]`), then write `sum(v)`. `sum(X[row, ] * a)` works as before.
+- In a statement with two axes (`dim = c(3, 2)`), `sum(a)` took one element of `a`. It is now the sum of all of `a`.
 - `X %*% b`, `inprod()` and `sum(x * w)` stop when the lengths differ. The shorter part was repeated before.
 - `dim =` of an observed variable is compared with the data, and its axis name is used in the check of axis names.
 - An index in the data that is `NA`, 0, negative, not a whole number or too large stops in `ir_compile()`, with the
