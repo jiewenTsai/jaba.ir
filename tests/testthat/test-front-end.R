@@ -197,6 +197,61 @@ test_that("axis names are checked in one-dimensional statements", {
     sum(dnorm(dat$y, v$th, 1, log = TRUE)))
 })
 
+test_that("a sum over the rows is not taken for one value per row", {
+  set.seed(5)
+  d <- list(y = rnorm(6), x = rnorm(6), p = c(1L, 2L, 2L, 1L, 2L, 1L), r = 1:6, X = matrix(rnorm(12), 6), S = matrix(rnorm(36), 6),
+    w = c(0.5, 2, 1))
+  mk <- function(e, prior = "a ~ normal(0, 1, dim = 2)", more = "") {
+    eval(parse(text = sprintf("jaba_model({%s; %s; y ~ normal(%s, 1, observed = TRUE)})", prior, more, e)))
+  }
+  a <- c(0.4, -0.9)
+  pr <- sum(dnorm(a, log = TRUE))
+  # 以前 sum(a[p]) 在每一列變成 a[p[i]]，sum(X %*% a) 變成 X %*% a
+  for (e in c("sum(a[p])", "a[p] - mean(a[p])", "max(a[p])", "prod(a[p], 2)", "sum(a[p] * x)", "sum(X %*% a)", "mean(X %*% a + x)",
+    "sum(inprod(X[r, ], a))")) {
+    expect_error(dsl_translate(mk(e), d), "give it a name first", info = e)
+  }
+  expect_error(dsl_translate(mk("s", more = "s <- sum(a[p])"), d), "give it a name first")
+  # 先取名就算對
+  expect_equal(lj(mk("v - mean(v)", more = "v <- a[p]"), d, list(a = a)), pr + sum(dnorm(d$y, a[d$p] - mean(a[d$p]), 1, log = TRUE)))
+  expect_equal(lj(mk("sum(v)", more = "v <- X %*% a"), d, list(a = a)), pr + sum(dnorm(d$y, sum(d$X %*% a), 1, log = TRUE)))
+  # 每一列自己的切片，乘上那一列的數
+  expect_equal(lj(mk("sum(X[r, ] * a[p])"), d, list(a = a)), pr + sum(dnorm(d$y, rowSums(d$X) * a[d$p], 1, log = TRUE)))
+  expect_equal(lj(mk("sum(a[p] * w)"), d, list(a = a)), pr + sum(dnorm(d$y, a[d$p] * 3.5, 1, log = TRUE)))
+
+  # 長度不同時不能循環補齊
+  for (e in c("inprod(X[r, ], w)", "sum(X[r, ] * x)", "X %*% w", "inprod(x, w)", "sum(x * w)", "inprod(X[r, ], 2)")) {
+    expect_error(dsl_translate(mk(e, "a ~ normal(0, 1)", "k <- a * 2"), d), "length", info = e)
+  }
+  expect_error(dsl_translate(mk("S %*% (S %*% u)", "u ~ normal(0, 1, dim = 6)"), d), "give it a name first|length")
+  expect_error(dsl_translate(mk("mean(a, x)"), d), "one argument")
+  # 訊息用使用者自己的寫法
+  expect_error(dsl_translate(mk("sum(X %*% a)"), d), "v <- X %*% a", fixed = TRUE)
+})
+
+test_that("functions of the stats package work on data", {
+  m <- jaba_model({
+    b ~ normal(0, 1)
+    y ~ normal(b * (x - median(x)) / sd(x), 1, observed = TRUE)
+  })
+  expect_equal(lj(m, d8, list(b = 0.4)), dnorm(0.4, log = TRUE) +
+    sum(dnorm(d8$y, 0.4 * (d8$x - median(d8$x)) / sd(d8$x), 1, log = TRUE)))
+})
+
+test_that("dim of an observed variable is checked and names its axis", {
+  d <- list(y = c(0.1, 0.2, 0.3))
+  mk <- function(dim) eval(substitute(jaba_model({
+    a ~ normal(0, 1, dim = c(item = 3))
+    y ~ normal(a, 1, dim = D, observed = TRUE)
+  }), list(D = dim)))
+  a <- c(0.5, 0, 1)
+  val <- sum(dnorm(a, log = TRUE)) + sum(dnorm(d$y, a, 1, log = TRUE))
+  expect_equal(lj(mk(3), d, list(a = a)), val)
+  expect_equal(lj(mk(quote(c(item = 3))), d, list(a = a)), val)
+  expect_error(dsl_translate(mk(4), d), "`y` has length 3 in `data`, but `dim` says 4")
+  expect_error(dsl_translate(mk(quote(c(person = 3))), d), "`a` runs over the axis `item` but `y` runs over `person`")
+})
+
 test_that("indices are checked against the variable, with names", {
   mk <- function(p) {
     m <- jaba_model({

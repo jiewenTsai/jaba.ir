@@ -85,7 +85,9 @@ dsl_link_call <- function(e, fn) {
 
 # 只用到資料的式子的求值環境：資料，加上 IR 的函數（式子裡的 plogis 已改名成 ilogit）
 dsl_fold_env <- function(ctx) {
-  funs <- list2env(ir_builtin_funs, parent = parent.env(ctx$env))
+  up <- parent.env(ctx$env)
+  if (identical(up, baseenv())) up <- asNamespace("stats")
+  funs <- list2env(ir_builtin_funs, parent = up)
   list2env(as.list(ctx$env, all.names = TRUE), parent = funs)
 }
 
@@ -226,10 +228,116 @@ dsl_fold <- function(e, ctx, where, fn) {
   as.name(nm)
 }
 
+# 式子在一列裡的形狀：len 是長度（不知道時 NA），wide 是有沒有切片或整個向量，by_row 是有沒有逐列的索引。
+# 順便檢查彙總函數（引數在一列裡算，名稱是整個向量）：
+# - sum(a[p])、sum(X %*% a) 在每一列只剩一個數，不是整個向量的和
+# - 長度不同時不循環補齊
+# n 是逐列索引的列數
+dsl_shape <- function(e, ctx, where, in_red = FALSE) {
+  one <- list(len = 1L, wide = FALSE, by_row = FALSE, n = 1L)
+  if (is.name(e) && nzchar(as.character(e))) {
+    d <- ctx$dims[[as.character(e)]]
+    if (is.null(d) || !in_red) return(one)
+    return(list(len = if (length(d) == 1L) d else NA_integer_, wide = length(d) != 1L || d > 1L, by_row = FALSE, n = 1L))
+  }
+  if (!is.call(e)) return(one)
+  merge <- function(ss, what) {
+    lens <- vapply(ss, `[[`, 1L, "len")
+    k <- unique(lens[!is.na(lens) & lens != 1L])
+    if (length(k) > 1L) {
+      stop(sprintf("jaba_model: the parts of `%s` in `%s` have the lengths %s; they must have the same length",
+        dsl_show(what, ctx), where, paste(k, collapse = " and ")), call. = FALSE)
+    }
+    list(len = if (anyNA(lens)) NA_integer_ else if (length(k) > 0L) k else 1L, wide = any(vapply(ss, `[[`, NA, "wide")),
+      by_row = any(vapply(ss, `[[`, NA, "by_row")), n = max(vapply(ss, `[[`, 1L, "n")))
+  }
+  if (identical(e[[1]], as.name("["))) {
+    d <- if (is.name(e[[2]])) ctx$dims[[as.character(e[[2]])]]
+    out <- one
+    for (a in seq_along(e)[-(1:2)]) {
+      ix <- if (dsl_is_empty(e[[a]])) NULL else e[[a]]
+      if (is.null(ix)) {
+        k <- if (length(d) == length(e) - 2L) d[a - 2L] else NA_integer_
+      } else if (dsl_is_range(ix)) {
+        ends <- if (all(all.vars(ix) %in% ctx$data_names)) {
+          tryCatch(suppressWarnings(lapply(as.list(ix)[-1], eval, dsl_index_env(ctx))), error = \(err) NULL)
+        }
+        k <- if (!is.null(ends) && all(lengths(ends) == 1L)) as.integer(abs(ends[[2]] - ends[[1]]) + 1) else NA_integer_
+      } else {
+        dsl_shape(ix, ctx, where)
+        rows <- tryCatch(dsl_rows(ix, ctx$dims), error = \(err) 1L)
+        if (rows > 1L) out[c("by_row", "n")] <- list(TRUE, rows)
+        next
+      }
+      out$len <- if (out$wide) NA_integer_ else k
+      out$wide <- TRUE
+    }
+    return(out)
+  }
+  fn <- if (is.name(e[[1]])) as.character(e[[1]]) else ""
+  args <- as.list(e)[-1]
+  if (!dsl_is_reducer(e)) {
+    ss <- lapply(args, dsl_shape, ctx = ctx, where = where, in_red = in_red)
+    if (length(ss) == 0L) return(one)
+    if (!in_red || !fn %in% dsl_elementwise) {
+      # 不在彙總函數裡（長度由 dsl_rows() 看），或使用者的函數（長度不知道）
+      return(list(len = if (in_red) NA_integer_ else 1L, wide = in_red && any(vapply(ss, `[[`, NA, "wide")),
+        by_row = any(vapply(ss, `[[`, NA, "by_row")), n = max(vapply(ss, `[[`, 1L, "n"))))
+    }
+    return(merge(ss, e))
+  }
+  if (fn == "mean" && length(args) != 1L) {
+    stop(sprintf("jaba_model: `mean()` takes one argument in a model: %s", dsl_show(e, ctx)), call. = FALSE)
+  }
+  ss <- lapply(args, dsl_shape, ctx = ctx, where = where, in_red = TRUE)
+  if (fn == "inprod" && length(ss) == 2L && !anyNA(c(ss[[1]]$len, ss[[2]]$len)) && ss[[1]]$len != ss[[2]]$len) {
+    stop(sprintf("jaba_model: the two parts of the product `%s` in `%s` have the lengths %d and %d; they must have the same length",
+      dsl_show(e, ctx), where, ss[[1]]$len, ss[[2]]$len), call. = FALSE)
+  }
+  for (k in seq_along(ss)) {
+    s <- ss[[k]]
+    if (s$by_row && (!s$wide || (!dsl_row_slice(args[[k]], ctx) && identical(s$len, s$n)))) {
+      stop(sprintf(paste0("jaba_model: `%s` in `%s` is computed in every row, where `%s` is the value of that row and not the whole vector. ",
+        "To use all rows, give it a name first: v <- %s, then %s(v)"), dsl_show(e, ctx), where, dsl_show(args[[k]], ctx), dsl_show(args[[k]], ctx), fn),
+      call. = FALSE)
+    }
+  }
+  list(len = 1L, wide = FALSE, by_row = any(vapply(ss, `[[`, NA, "by_row")), n = max(vapply(ss, `[[`, 1L, "n")))
+}
+
+# 訊息裡的式子：dsl_matmul() 改寫成的 inprod(X[X_row, ], b) 還原成使用者寫的 X %*% b
+dsl_show <- function(e, ctx) {
+  back <- function(x) {
+    if (!is.call(x)) return(x)
+    for (k in seq_along(x)[-1]) if (!dsl_is_empty(x[[k]]) && !is.null(x[[k]])) x[[k]] <- back(x[[k]])
+    a <- if (identical(x[[1]], as.name("inprod")) && length(x) == 3L) x[[2]]
+    if (is.call(a) && length(a) == 4L && is.name(a[[3]]) && as.character(a[[3]]) %in% setdiff(names(ctx$constants), ctx$folded)) {
+      return(call("%*%", a[[2]], x[[3]]))
+    }
+    x
+  }
+  deparse1(back(e))
+}
+
+# 有沒有一個切片跟著列走（X[row, ]）
+dsl_row_slice <- function(e, ctx) {
+  if (!is.call(e) || dsl_is_reducer(e)) return(FALSE)
+  if (identical(e[[1]], as.name("["))) {
+    s <- dsl_shape(e, ctx, "")
+    return(s$wide && s$by_row)
+  }
+  any(vapply(as.list(e)[-1], dsl_row_slice, NA, ctx = ctx))
+}
+
 # 一個敘述的全部式子。只用到資料的向量、矩陣引數由 dsl_constant() 整個算好，不在這裡拆
 dsl_check_stmt <- function(s, ctx) {
   where <- if (isTRUE(s$standalone_ll) && length(s$lhs_vars) > 0L) paste(s$lhs_vars, collapse = "_") else s$name
-  chk <- function(e) if (is.null(e)) NULL else dsl_check_index(dsl_check_funs(e, ctx, where), ctx, where)
+  chk <- function(e) {
+    if (is.null(e)) return(NULL)
+    e <- dsl_check_index(dsl_check_funs(e, ctx, where), ctx, where)
+    dsl_shape(e, ctx, where)
+    e
+  }
   if (!is.null(s$value)) s$value <- chk(s$value)
   if (length(s$args) > 0L) {
     spec <- dsl_dist_table()[[s$dist]]

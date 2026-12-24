@@ -9,6 +9,10 @@ Models that were computed wrong without a message now stop, or are computed righ
 - `pnorm()`, `qnorm()`, `plogis()`, `qlogis()` and `log()` lost their extra arguments. `pnorm(x, m, s)`,
   `lower.tail = FALSE` and `log(x, base)` are now computed as in R. `log.p = TRUE` stops: write `log(pnorm(...))`.
 - A range where a row needs one value (`y ~ normal(b[1:3], 1)`) stops. Ranges in `sum()` and in vector arguments work.
+- `sum(a[p])`, `mean(a[p])` and `sum(X %*% a)` gave the value of one row, not the sum or mean over all rows. They now
+  stop: give the vector a name first (`v <- a[p]`), then write `sum(v)`. `sum(X[row, ] * a)` works as before.
+- `X %*% b`, `inprod()` and `sum(x * w)` stop when the lengths differ. The shorter part was repeated before.
+- `dim =` of an observed variable is compared with the data, and its axis name is used in the check of axis names.
 - An index in the data that is `NA`, 0, negative, not a whole number or too large stops in `ir_compile()`, with the
   name of the variable.
 - Reading an element that no statement defines (`b[4]` when the model has `b[1:3]`) stops in `ir_compile()`.

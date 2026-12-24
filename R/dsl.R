@@ -66,6 +66,9 @@
 #'   `%*%` inside a row.
 #'   `max(a, b)` and `min(a, b)` with two arguments compare the two values of the
 #'   row; `max(x)` with one argument is the largest element of `x`.
+#'   An index with one value per row stays one value per row in them:
+#'   `sum(X[row, ] * b)` is a sum for every row, and `sum(a[p])` stops. For the sum
+#'   over all rows, name the vector first: `v <- a[p]`, then `sum(v)`.
 #' * Your own function, when it works on one value at a time. It is tried on a
 #'   few numbers first; a function that mixes rows stops.
 #' * A function that needs the whole vector (`cumsum()`, `rev()`, `rank()`,
@@ -1583,6 +1586,17 @@ dsl_dist_stmt <- function(s, ctx, iv) {
   if (s$kind == "obs") {
     dim <- ctx$dims[[s$name]]
     dnames <- ctx$dim_names[[s$name]]
+    if (out_type == "scalar" && !is.null(s$dim) && length(dim) == 1L) {
+      dm <- dsl_eval_dim(s$dim, ctx, s$name)
+      if (!identical(as.integer(dm$dims), as.integer(dim))) {
+        stop(sprintf("jaba_model: `%s` has length %d in `data`, but `dim` says %s", s$name, dim, paste(dm$dims, collapse = " x ")),
+          call. = FALSE)
+      }
+      if (!is.null(dnames) && !is.null(dm$dim_names) && !identical(dnames, dm$dim_names)) {
+        stop(sprintf("jaba_model: the axis of `%s` is `%s` in `data`, but `dim` says `%s`", s$name, dnames, dm$dim_names), call. = FALSE)
+      }
+      dnames <- dm$dim_names %||% dnames
+    }
   } else {
     dm <- dsl_eval_dim(s$dim, ctx, s$name)
     dim <- dm$dims

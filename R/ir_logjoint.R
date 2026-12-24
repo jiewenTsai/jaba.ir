@@ -377,6 +377,10 @@ ir_ref_funs <- function() {
   names(lp) <- paste0("lpdf_", names(lp))
   reg <- jaba_side(".jaba_reg")
   utils::modifyList(c(ir_builtin_funs, lp), c(list(
+    inprod = \(a, b) {
+      if (length(a) != length(b)) stop(sprintf("inprod() of %d and %d numbers", length(a), length(b)), call. = FALSE)
+      sum(a * b)
+    },
     log_mix = \(p, a, b) mix(log(c(one(p), 1 - p)), c(one(a), one(b))),
     log_mix_k = \(w, ...) {
       lps <- vapply(list(...), one, numeric(1))

@@ -54,6 +54,8 @@ An expression is evaluated row by row, so the functions in it must work on one v
 \item \code{sum()}, \code{prod()}, \code{mean()}, \code{min()}, \code{max()}, \code{inprod()} and
   \code{\%*\%} inside a row. \code{max(a, b)} and \code{min(a, b)} with two arguments compare the two values of the
   row; \code{max(x)} with one argument is the largest element of \code{x}.
+  An index with one value per row stays one value per row in them: \code{sum(X[row, ] * b)} is a sum for every row,
+  and \code{sum(a[p])} stops. For the sum over all rows, name the vector first: \code{v <- a[p]}, then \code{sum(v)}.
 \item Your own function, when it works on one value at a time. It is tried on a few numbers first; a function that
   mixes rows stops.
 \item A function that needs the whole vector (\code{cumsum()}, \code{rev()}, \code{rank()}, \code{scale()},
