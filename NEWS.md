@@ -1,5 +1,29 @@
 # jaba.ir 0.6.0 (development)
 
+Models that were computed wrong without a message now stop, or are computed right. Other models keep their results.
+
+- Functions that need the whole vector (`cumsum()`, `rev()`, `rank()`, `sort()`, `scale()`, `length()`, ...) were
+  applied row by row and gave other numbers. On data only they are now computed once from the complete data. On a
+  parameter they stop. `softmax()` stops: use `categorical(logit = )`. Your own functions keep working when they
+  work on one value at a time.
+- `pnorm()`, `qnorm()`, `plogis()`, `qlogis()` and `log()` lost their extra arguments. `pnorm(x, m, s)`,
+  `lower.tail = FALSE` and `log(x, base)` are now computed as in R. `log.p = TRUE` stops: write `log(pnorm(...))`.
+- A range where a row needs one value (`y ~ normal(b[1:3], 1)`) stops. Ranges in `sum()` and in vector arguments work.
+- An index in the data that is `NA`, 0, negative, not a whole number or too large stops in `ir_compile()`, with the
+  name of the variable.
+- An element that depends on itself stops in `ir_compile()`. Before, only `ir_layer()` looked.
+- With as many rows as categories, a vector of that length in a vector argument stops when it can mean one value per
+  row or one value per category. Index it to say which. Axis names are now also checked in statements with one axis.
+- `ir_compile()` checks the finished graph. `ir_validate(ir, layer = FALSE)` does this for an IR without layers.
+- New `ir_logjoint(ir, values, by = c("total", "row"))`: the joint log density, evaluated row by row with its own
+  density table. It is slow and strict, and meant as the reference when you test an engine.
+- The elimination tree of the graph plan has the new kind `"connected"`: some rows join the units (pairwise
+  comparisons, time series, crossed effects). Such models were labelled `"independent_1d"`, `"nested_tree"` or
+  `"product"`. `"nested_tree"` now also looks at the likelihood, not only at the priors.
+- `ir_cse()` no longer counts equal text on different loops as one expression, and long expressions no longer stop
+  the fit.
+- A graph plan has a `print()` method. It lists what the engines use apart from what is only detected.
+
 - `jaba_model()` objects have a `print()` method: the number of statements and the code, in place of the raw list.
 - `%||%` is no longer exported (it is in base R since 4.4.0, which the package requires).
 

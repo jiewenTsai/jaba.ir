@@ -81,6 +81,7 @@ export(ir_var_support)
 export(ir_var_transform)
 
 S3method(print,jaba_dsl)
+S3method(print,jaba_ir_graph_plan)
 S3method(plot,jaba_ir)
 S3method(plot,jaba_ir_graph_plan)
 

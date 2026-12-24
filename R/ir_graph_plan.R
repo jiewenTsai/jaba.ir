@@ -688,14 +688,18 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
   }), est_vars)
   for (v in est_vars) var_readers[[v]] <- stoch_ks[var_readers[[v]]]
 
-  # 5. 單位潛在變數消去樹（none / independent_1d / mvnormal / discrete_1d / discrete_joint / markov / bifactor / bifactor_multi / nested_tree / product）
+  # 5. 單位潛在變數消去樹（none / independent_1d / mvnormal / discrete_1d / discrete_joint / markov / bifactor / bifactor_multi / nested_tree / product / connected）
   elim_tree <- ir_build_elim_tree(ir, quad_vars, enum_vars, unit_vi_vars, est_vars, dt$templates, psi_vars = psi_vars)
+
+  # 引擎照著計算的只有這幾種；其餘（nested_tree 等）只是描述
+  elim_tree$used <- elim_tree$kind %in% c("bifactor", "bifactor_multi")
 
   # 6. 外層參數的靜態變數級稀疏型樣
   nz_pattern <- ir_sparsity_pattern(ir, vars = outer_params, active_decls = active_decls)
 
   # 7. 共用子表達式（CSE）靜態偵測表
-  cse <- ir_cse(ir, templates = dt$templates, decl_scope = decl_scope)
+  # 只是偵測，沒有引擎照它計算：分析失敗不能擋住擬合
+  cse <- tryCatch(ir_cse(ir, templates = dt$templates, decl_scope = decl_scope), error = \(e) list())
 
   structure(list(
     # 畫圖用的小表（宣告順序、每個變數的維度）。不夾帶整份 IR：jaba 會把 IR 瘦身，夾帶會讓瘦身失效
@@ -729,52 +733,59 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
 
 # ---- 6. 靜態共用子表達式消除（CSE）偵測 ir_cse() ----
 
-ir_ast_key <- function(e) {
-  if (is.name(e)) return(as.character(e))
-  if (is.numeric(e) || is.logical(e) || is.character(e)) return(paste(deparse(e, width.cutoff = 500L), collapse = ""))
-  if (!is.call(e)) return(paste(deparse(e, width.cutoff = 500L), collapse = ""))
-  fn <- if (is.name(e[[1L]])) as.character(e[[1L]]) else ir_ast_key(e[[1L]])
-  args <- lapply(as.list(e)[-1L], \(a) if (identical(a, quote(expr = ))) "" else ir_ast_key(a))
-  # 交換律二元算子正規化排序，讓 a + b 與 b + a、a * b 與 b * a 命中同一個鍵
-  if (fn %in% c("+", "*") && length(args) == 2L && args[[1L]] > args[[2L]]) {
-    args <- list(args[[2L]], args[[1L]])
-  }
-  paste0(fn, "(", paste(unlist(args), collapse = ","), ")")
-}
-
-ir_ast_size <- function(e) {
-  if (!is.call(e)) return(1L)
-  fn <- if (is.name(e[[1L]])) as.character(e[[1L]]) else ""
-  if (fn == "[") return(1L)
-  1L + sum(vapply(as.list(e)[-1L], \(a) if (identical(a, quote(expr = ))) 0L else ir_ast_size(a), integer(1)))
-}
-
-ir_cse <- function(ir, templates = ir_determ_templates(ir)$templates, decl_scope = NULL, min_size = 3L, min_count = 2L) {
-  hits <- new.env(parent = emptyenv())
-  visit <- function(e, k) {
-    if (!is.call(e)) return(invisible(NULL))
-    fn <- if (is.name(e[[1L]])) as.character(e[[1L]]) else ""
-    if (fn %in% c("[", "(", "c", ":")) {
-      if (fn == "(") visit(e[[2L]], k)
-      return(invisible(NULL))
+# 每個子式一個整數編號（由下往上，相同的式子同一個編號），不拿整段文字當鍵：長式子的文字可以超過 R 的名稱長度上限。
+# 同樣的文字在不同的格點上是不同的量（exp(a[p[i]]) 的 i 走 1:3 或 1:5），所以命中還要格點相同
+ir_cse <- function(ir, templates = ir_determ_templates(ir)$templates, decl_scope = NULL, min_size = 3L, min_count = 2L,
+                   max_nodes = 5000L) {
+  ids <- new.env(parent = emptyenv())
+  n_id <- 0L
+  id_of <- function(parts) {
+    key <- paste(parts, collapse = " ")
+    if (nchar(key) > 1000L) {
+      # 引數很多的呼叫：兩兩合併成短的鍵
+      half <- length(parts) %/% 2L
+      if (half >= 1L) return(id_of(c("+cat", id_of(parts[seq_len(half)]), id_of(parts[-seq_len(half)]))))
     }
-    sz <- ir_ast_size(e)
-    if (sz >= min_size) {
-      key <- ir_ast_key(e)
-      if (!exists(key, envir = hits, inherits = FALSE)) {
-        assign(key, list(key = key, expr = e, size = sz, count = 1L, decls = k,
-          vars = all.vars(e)), envir = hits)
+    old <- ids[[key]]
+    if (!is.null(old)) return(old)
+    n_id <<- n_id + 1L
+    ids[[key]] <- n_id
+    n_id
+  }
+  grids <- list()
+  grid_id <- function(d, e) {
+    used <- intersect(d$index_names, all.vars(e))
+    if (length(used) == 0L) return(0L)
+    g <- unname(d$grid[, used, drop = FALSE])
+    for (j in seq_along(grids)) if (identical(grids[[j]]$names, used) && identical(grids[[j]]$grid, g)) return(j)
+    grids[[length(grids) + 1L]] <<- list(names = used, grid = g)
+    length(grids)
+  }
+  hits <- list()
+  visit <- function(e, k, record = TRUE) {
+    if (is.name(e)) return(list(id = id_of(c("v", as.character(e))), size = 1L))
+    if (!is.call(e)) return(list(id = id_of(c("c", substr(paste(deparse(e), collapse = ""), 1L, 900L))), size = 1L))
+    fn <- if (is.name(e[[1L]])) as.character(e[[1L]]) else paste(deparse(e[[1L]]), collapse = "")
+    if (fn == "(") return(visit(e[[2L]], k, record))
+    inner <- record && !fn %in% c("[", "c", ":")
+    kids <- lapply(as.list(e)[-1L], \(a) if (identical(a, quote(expr = ))) list(id = 0L, size = 0L) else visit(a, k, inner))
+    kid_id <- vapply(kids, `[[`, integer(1), "id")
+    # 交換律：a + b 與 b + a 同一個編號
+    if (fn %in% c("+", "*") && length(kid_id) == 2L) kid_id <- sort(kid_id)
+    id <- id_of(c("f", fn, names(e), kid_id))
+    size <- if (fn == "[") 1L else 1L + sum(vapply(kids, `[[`, integer(1), "size"))
+    if (inner && size >= min_size && length(all.vars(e)) > 0L) {
+      key <- paste(id, grid_id(ir$decls[[k]], e))
+      rec <- hits[[key]]
+      hits[[key]] <<- if (is.null(rec)) {
+        list(key = key, expr = e, size = size, count = 1L, decls = k, vars = all.vars(e))
       } else {
-        rec <- get(key, envir = hits, inherits = FALSE)
         rec$count <- rec$count + 1L
         rec$decls <- unique(c(rec$decls, k))
-        assign(key, rec, envir = hits)
+        rec
       }
     }
-    for (i in seq_along(e)[-1L]) {
-      a <- e[[i]]
-      if (!is.null(a) && !identical(a, quote(expr = ))) visit(a, k)
-    }
+    list(id = id, size = size)
   }
   for (k in ir$order) {
     d <- ir$decls[[k]]
@@ -785,20 +796,17 @@ ir_cse <- function(ir, templates = ir_determ_templates(ir)$templates, decl_scope
       list(d$rhs)
     }
     for (e in rhs_list) {
-      e_s <- ir_ast_simplify(ir_inline_expr(ir, e, templates = templates, expand_ranges = FALSE))
-      visit(e_s, k)
+      full <- ir_expand_determ_ast(e, templates)
+      # 展開後太長的式子不找（一層層代入時長度可以倍增）
+      if (length(all.names(full)) > max_nodes) next
+      visit(ir_ast_simplify(full), k)
     }
   }
-  keys <- ls(hits, all.names = TRUE)
-  out <- list()
-  for (key in keys) {
-    rec <- get(key, envir = hits, inherits = FALSE)
-    if (rec$count >= min_count) {
-      rec$scope <- if (!is.null(decl_scope)) unique(decl_scope[rec$decls]) else character()
-      rec$text <- paste(deparse(rec$expr, width.cutoff = 500L), collapse = "")
-      out[[length(out) + 1L]] <- rec
-    }
-  }
+  out <- lapply(unname(Filter(\(rec) rec$count >= min_count, hits)), \(rec) {
+    rec$scope <- if (!is.null(decl_scope)) unique(decl_scope[rec$decls]) else character()
+    rec$text <- paste(deparse(rec$expr, width.cutoff = 500L), collapse = "")
+    rec
+  })
   if (length(out) > 1L) {
     ord <- order(-vapply(out, `[[`, integer(1), "count"), -vapply(out, `[[`, integer(1), "size"))
     out <- out[ord]
@@ -851,25 +859,131 @@ ir_detect_bifactor_multi <- function(ir, cont_lat, est_vars, templates) {
     leaves = leaves, vars = c(gen, specs), has_discrete = FALSE, cont_vars = c(gen, specs), disc_vars = character())
 }
 
+# 隨機宣告的引數（含截斷界），決定性節點代入後
+ir_inlined_args <- function(ir, k, templates) {
+  a <- as.list(ir$decls[[k]]$rhs)[-1L]
+  lapply(a[!startsWith(names(a) %||% character(), ".")], \(e) ir_inline_expr(ir, e, templates = templates, expand_ranges = FALSE))
+}
+
+# 宣告 k 每一列讀到變數 v 的哪個元素："none" 沒讀、"single" 每列最多一個（map）、"multi" 有的列讀好幾個或不能事先知道、
+# "hidden" 經過沒代入的決定性節點（分段定義的）讀到
+ir_scope_of <- function(ir, k, v, templates, args = ir_inlined_args(ir, k, templates)) {
+  vars <- unique(unlist(lapply(args, all.vars)))
+  left <- setdiff(vars, ir$decls[[k]]$index_names)
+  seen <- character()
+  targets <- vapply(ir$decls, `[[`, character(1), "target")
+  while (length(left) > 0L) {
+    seen <- c(seen, left)
+    ks <- which(targets %in% left & vapply(ir$decls, \(d) d$type == "determ", logical(1)))
+    left <- setdiff(unique(unlist(lapply(ks, \(j) all.vars(ir$decls[[j]]$rhs)))), seen)
+    if (v %in% left) return(list(how = "hidden"))
+  }
+  if (!v %in% vars) return(list(how = "none"))
+  map <- ir_decl_single_elem_map(ir, k, v, args)
+  if (is.null(map)) list(how = "multi") else list(how = "single", map = map)
+}
+
+# 潛在變數的連通塊（和 ir_unit_labels() 相同），向量化：回傳每個元素的塊編號
+ir_latent_blocks <- function(ir, vars) {
+  n <- ir_n_rows(ir)
+  seed <- logical(n)
+  seed[ir_latent_rows(ir, vars[1L])] <- TRUE
+  for (v in vars[-1L]) seed[ir_latent_rows(ir, v)] <- TRUE
+  f <- ir$edges$from
+  t <- ir$edges$to
+  pass <- seed
+  repeat {
+    new <- t[pass[f]]
+    new <- new[!ir$row_stoch[new] & !pass[new]]
+    if (length(new) == 0L) break
+    pass[new] <- TRUE
+  }
+  keep <- pass[f]
+  f <- f[keep]
+  t <- t[keep]
+  p <- seq_len(n)
+  repeat {
+    rf <- p[f]
+    rt <- p[t]
+    open <- rf != rt
+    if (!any(open)) break
+    p[pmax(rf, rt)[open]] <- pmin(rf, rt)[open]
+    while (any(p[p] != p)) p <- p[p]
+  }
+  p[seed]
+}
+
+# 變數 v 的元素兩兩不相連（一個單位一個元素）。先在宣告層看：沒有任何一列讀到兩個不同的元素；看不出來時才算連通塊
+ir_is_separate <- function(ir, v, templates) {
+  if (prod(ir$vars[[v]]$dims) == 1) return(TRUE)
+  targets <- vapply(ir$decls, `[[`, character(1), "target")
+  how <- vapply(which(vapply(ir$decls, \(d) d$type == "stoch", logical(1))), \(k) {
+    h <- ir_scope_of(ir, k, v, templates)$how
+    # v 自己的先驗讀到 v：相鄰的元素相連
+    if (targets[k] == v && h == "single") "multi" else h
+  }, character(1))
+  if (any(how == "multi")) return(FALSE)
+  if (!any(how == "hidden")) return(TRUE)
+  !anyDuplicated(ir_latent_blocks(ir, v))
+}
+
+# 每一列讀到的潛在元素都在同一條由根到葉的路上（巢狀樹的條件；只看先驗不夠，交叉的兩個分支會被概似接起來）
+ir_rows_on_path <- function(ir, ks, lat, templates, parent_of, parent_map, depth) {
+  for (k in ks) {
+    args <- ir_inlined_args(ir, k, templates)
+    sc <- lapply(stats::setNames(lat, lat), \(v) ir_scope_of(ir, k, v, templates, args))
+    how <- vapply(sc, `[[`, character(1), "how")
+    if (any(how %in% c("multi", "hidden"))) return(FALSE)
+    on <- names(how)[how == "single"]
+    if (length(on) < 2L) next
+    on <- on[order(depth[on], decreasing = TRUE)]
+    cur <- on[1L]
+    el <- sc[[cur]]$map
+    for (a in on[-1L]) {
+      while (cur != a) {
+        if (is.na(parent_of[[cur]])) return(FALSE)
+        el <- parent_map[[cur]][el]
+        cur <- parent_of[[cur]]
+      }
+      if (any(el != sc[[a]]$map, na.rm = TRUE)) return(FALSE)
+      el <- ifelse(is.na(el), sc[[a]]$map, el)
+    }
+  }
+  TRUE
+}
+
+# 幾個潛在變數在同一個單位裡一起積分（product）：連通塊至少和元素最少的那個變數一樣多。
+# 比它少表示單位之間接起來了（交叉的隨機效果）
+ir_same_units <- function(ir, lat) {
+  n_el <- min(vapply(lat, \(v) prod(ir$vars[[v]]$dims), numeric(1)))
+  n_el == 1 || length(unique(ir_latent_blocks(ir, lat))) >= n_el
+}
+
 ir_detect_nested_tree <- function(ir, all_lat, templates) {
   if (length(all_lat) < 2L) return(NULL)
   # 檢查每個潛在變數的先驗是否直接讀到單一上層潛在變數（構成樹狀階層 school -> class -> student）
   parent_of <- stats::setNames(rep(NA_character_, length(all_lat)), all_lat)
   parent_map <- list()
+  prior_ks <- integer()
   for (v in all_lat) {
     rows_v <- ir_var_rows(ir, v)
     ks_v <- unique(ir$row_decl[rows_v[ir$row_stoch[rows_v]]])
     if (length(ks_v) != 1L) return(NULL)
+    prior_ks <- c(prior_ks, ks_v)
     d <- ir$decls[[ks_v]]
-    da <- lapply(ir_dist_args(d), \(e) ir_inline_expr(ir, e, templates = templates, expand_ranges = FALSE))
-    ps <- intersect(unique(unlist(lapply(da, all.vars))), setdiff(all_lat, v))
-    if (length(ps) > 1L) return(NULL)
+    da <- ir_inlined_args(ir, ks_v, templates)
+    ps <- intersect(unique(unlist(lapply(da, all.vars))), all_lat)
+    if (length(ps) > 1L || v %in% ps) return(NULL)
     if (length(ps) == 1L) {
       p <- ps[1L]
       ev <- ir_decl_single_elem_map(ir, ks_v, p, da)
       if (is.null(ev) || anyNA(ev)) return(NULL)
       parent_of[[v]] <- p
-      parent_map[[v]] <- as.integer(ev)
+      # 依元素排：v 的第 e 個元素的上層元素
+      at <- ir_ref_elems(d$refs[[1L]], ir$vars[[v]]$dims, d$n_rows)
+      pm <- rep(NA_integer_, prod(ir$vars[[v]]$dims))
+      pm[at$elem] <- as.integer(ev)[at$row]
+      parent_map[[v]] <- pm
     }
   }
   roots <- names(parent_of)[is.na(parent_of)]
@@ -888,6 +1002,8 @@ ir_detect_nested_tree <- function(ir, all_lat, templates) {
     if (!changed) break
   }
   if (anyNA(depth)) return(NULL)
+  if (!ir_rows_on_path(ir, setdiff(which(vapply(ir$decls, \(d) d$type == "stoch", logical(1))), prior_ks), all_lat, templates,
+    parent_of, parent_map, depth)) return(NULL)
   n_levels <- max(depth)
   # 由下而上消去順序（葉節點優先，最後消去根節點）
   ord <- names(sort(depth, decreasing = TRUE))
@@ -900,6 +1016,7 @@ ir_detect_nested_tree <- function(ir, all_lat, templates) {
     kind = "nested_tree",
     root = roots[1L],
     n_levels = as.integer(n_levels),
+    n_units = as.integer(prod(ir$vars[[roots[1L]]]$dims)),
     depth = depth,
     order = ord,
     edges = edges,
@@ -957,7 +1074,7 @@ ir_build_elim_tree <- function(ir, quad_vars, enum_vars, vi_vars, est_vars, temp
       return(list(kind = "discrete_joint", vars = v, n_units = dims_v[1L], n_attr = dims_v[2L],
         has_discrete = TRUE, cont_vars = character(), disc_vars = v))
     }
-    return(list(kind = "discrete_1d", vars = v, n_units = prod(dims_v),
+    return(list(kind = if (ir_is_separate(ir, v, templates)) "discrete_1d" else "connected", vars = v, n_units = prod(dims_v),
       has_discrete = TRUE, cont_vars = character(), disc_vars = v))
   }
   if (length(all_lat) == 1L && length(cont_lat) == 1L) {
@@ -970,14 +1087,42 @@ ir_build_elim_tree <- function(ir, quad_vars, enum_vars, vi_vars, est_vars, temp
       return(list(kind = "mvnormal", vars = v, n_units = d$n_rows, dim = if (length(dims_v) >= 2L) dims_v[2L] else length(ir$values[[v]]) / d$n_rows,
         prior_constant = const_pr, has_discrete = FALSE, cont_vars = v, disc_vars = character()))
     }
-    return(list(kind = "independent_1d", vars = v, n_units = prod(ir$vars[[v]]$dims), dim = 1L,
+    # 單位由連通塊決定：有一列讀到兩個元素（成對比較、時間序列）時不是一個元素一個單位
+    return(list(kind = if (ir_is_separate(ir, v, templates)) "independent_1d" else "connected", vars = v, n_units = prod(ir$vars[[v]]$dims), dim = 1L,
       prior_constant = const_pr, has_discrete = FALSE, cont_vars = v, disc_vars = character()))
   }
   list(
-    kind = "product",
+    kind = if (length(enum_vars) == 0L && !ir_same_units(ir, all_lat)) "connected" else "product",
     vars = all_lat,
     has_discrete = length(enum_vars) > 0L,
     cont_vars = cont_lat,
     disc_vars = enum_vars
   )
+}
+
+# 印出計畫：引擎會用的和只是偵測到的分開寫
+#' @export
+print.jaba_ir_graph_plan <- function(x, ...) {
+  names_of <- function(v) if (length(v) > 0L) paste(v, collapse = ", ") else "none"
+  tree <- x$elim_tree
+  cat(sprintf("jaba graph plan: %d statements, %d unknown variables\n", length(x$decls), length(x$est_vars)))
+  cat("Engines use:\n")
+  cat("  outer parameters: ", names_of(x$buckets$outer), "\n", sep = "")
+  for (b in c("laplace", "quadrature", "enumerate", "vi")) {
+    if (length(x$buckets[[b]]) > 0L) cat("  ", b, ": ", names_of(x$buckets[[b]]), "\n", sep = "")
+  }
+  kinds <- vapply(x$transforms, \(tr) tr$kind %||% "identity", character(1))
+  if (any(kinds != "identity")) {
+    cat("  transforms: ", paste(sprintf("%s (%s)", names(kinds), kinds)[kinds != "identity"], collapse = ", "), "\n", sep = "")
+  }
+  if (isTRUE(tree$used)) cat("  elimination: ", tree$kind, " (", names_of(tree$vars), ")\n", sep = "")
+  cat("Detected, not used in the computation:\n")
+  if (!isTRUE(tree$used)) cat("  structure of the latent variables: ", tree$kind, "\n", sep = "")
+  cat("  repeated subexpressions: ", length(x$cse), "\n", sep = "")
+  p <- length(x$buckets$outer)
+  if (p > 1L) {
+    cat("  pairs of outer parameters without a common statement: ", (length(x$nz_pattern) - sum(x$nz_pattern)) / 2, " of ",
+      p * (p - 1) / 2, "\n", sep = "")
+  }
+  invisible(x)
 }
