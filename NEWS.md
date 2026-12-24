@@ -2,6 +2,12 @@
 
 Models that were computed wrong without a message now stop, or are computed right. Other models keep their results.
 
+- `ifelse(n > 0, t1 / n, 0)` in a vector argument gave `NaN` in the rows with `n = 0`. The branch that is not taken no
+  longer enters the value or the gradient.
+- Cutpoints may be written as an expression that increases: `k[item, ] - theta[person]`, `k[item, ] * s` with `s > 0`,
+  `exp(k[item, ])`, or `ifelse()` between two of them. An expression that may not increase stops, and the message says
+  which part is the cause. Messages of the strict mode name the functions that take `strict = FALSE`.
+- Default starting values lie inside the bounds of their own row when `lower` or `upper` is a data vector.
 - `ifelse(g == 1, t1, t2)` between two vectors in a vector argument (steps, cutpoints, logits, a mean vector) took the
   first element of the chosen vector for all categories, or stopped with an unclear message. It is now computed
   element by element. `max(t1, t2)` there is one number: it stops and names `pmax()`.

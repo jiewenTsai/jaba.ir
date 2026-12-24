@@ -26,7 +26,7 @@ dsl_translate(
 \item{data}{Named list or data.frame of data and constants.}
 \item{coords}{Optional named list of coordinate vectors (e.g. \code{list(person = 1:N, item = paste0("I", 1:J))}).}
 \item{inference}{Optional named list overriding latent-variable inference strategies without editing \code{model}.}
-\item{strict}{Logical; when \code{TRUE} (default), enforces explicit \code{observed = TRUE}, closed lexical scope, canonical R link functions, \code{|> ordered()} on free cutpoints, and disallows legacy aliases.}
+\item{strict}{Logical; when \code{TRUE} (default), enforces explicit \code{observed = TRUE}, closed lexical scope, canonical R link functions, \code{|> ordered()} on free cutpoints (an expression that increases, like \code{k[item, ] - theta[person]}, is accepted), and disallows legacy aliases.}
 }
 \section{Inference rules}{
 A latent variable takes its rule from a pipe after its declaration:

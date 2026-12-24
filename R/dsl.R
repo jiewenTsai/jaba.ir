@@ -47,7 +47,8 @@
 #'   and `cut()`).
 #' * `x ~ dist(...) |> ordered(axis = )`: enforce strictly ascending order along
 #'   an axis (required for free `cutpoints` in `ordered_logistic()` and
-#'   `ordered_probit()` in strict mode).
+#'   `ordered_probit()` in strict mode). `cutpoints` may be an expression that
+#'   increases, like `k[item, ] - theta[person]` or `k[item, ] * s` with `s > 0`.
 #' * `x ~ dist(...) |> cut(se =, draws =, feedback =, seed =, mode =, from =)`:
 #'   modular (two-step / cut-posterior) estimation.
 #' * `y ~ dist(..., observed = TRUE) |> censor(lower =, upper =)`: censored data.
@@ -297,7 +298,7 @@ dsl_rename_funs <- function(e, in_red = FALSE, strict = TRUE) {
     fn <- as.character(f)
     if (isTRUE(strict) && fn %in% names(dsl_fun_legacy)) {
       stop(sprintf(
-        "jaba_model (strict): use canonical R function `%s()` instead of `%s()` (or pass strict = FALSE)",
+        "jaba_model (strict): use canonical R function `%s()` instead of `%s()` (or use strict = FALSE in dsl_translate() or cond_model())",
         dsl_fun_legacy[[fn]], fn
       ), call. = FALSE)
     }
@@ -338,7 +339,7 @@ dsl_method <- function(m, name, strict = TRUE) {
   if (fn == "integrate") {
     if (isTRUE(strict)) {
       stop(sprintf(
-        "jaba_model (strict): `|> integrate()` is removed; use `|> quadrature()`, `|> laplace()`, `|> enumerate()`, `|> grid()`, or `|> latent()` for `%s` (or pass strict = FALSE)",
+        "jaba_model (strict): `|> integrate()` is removed; use `|> quadrature()`, `|> laplace()`, `|> enumerate()`, `|> grid()`, or `|> latent()` for `%s` (or use strict = FALSE in dsl_translate() or cond_model())",
         name
       ), call. = FALSE)
     }
@@ -661,7 +662,7 @@ dsl_statement <- function(s, strict = TRUE) {
   # 獨立裸 loglik(expr)：strict = TRUE 禁用，strict = FALSE 維持舊相容
   if (is.call(s) && identical(s[[1]], as.name("loglik"))) {
     if (isTRUE(strict)) {
-      stop("jaba_model (strict): bare `loglik(...)` is not allowed; write `y ~ loglik(expr, observed = TRUE)` or `c(y1, y2) ~ loglik(expr, observed = TRUE)` (or pass strict = FALSE)",
+      stop("jaba_model (strict): bare `loglik(...)` is not allowed; write `y ~ loglik(expr, observed = TRUE)` or `c(y1, y2) ~ loglik(expr, observed = TRUE)` (or use strict = FALSE in dsl_translate() or cond_model())",
         call. = FALSE)
     }
     if (length(s) != 2L) {
@@ -675,7 +676,7 @@ dsl_statement <- function(s, strict = TRUE) {
   # 獨立裸 mixture(w, ...)：strict = TRUE 禁用，strict = FALSE 維持舊相容
   if (is.call(s) && identical(s[[1]], as.name("mixture"))) {
     if (isTRUE(strict)) {
-      stop("jaba_model (strict): bare `mixture(...)` is not allowed; write `y ~ mixture(w, d1, d2, observed = TRUE)` or `c(y1, y2) ~ mixture(w, { ... }, { ... }, observed = TRUE)` (or pass strict = FALSE)",
+      stop("jaba_model (strict): bare `mixture(...)` is not allowed; write `y ~ mixture(w, d1, d2, observed = TRUE)` or `c(y1, y2) ~ mixture(w, { ... }, { ... }, observed = TRUE)` (or use strict = FALSE in dsl_translate() or cond_model())",
         call. = FALSE)
     }
     return(dsl_parse_mixture(s, lhs_vars = NULL, strict = strict))
@@ -1184,6 +1185,35 @@ dsl_mixed_lengths <- function(e, ctx) {
   length(unique(lens)) > 1L
 }
 
+# 引數在哪個值上一定有限、導數也有限（沒選到的那一邊改在這裡算）
+dsl_safe_at <- c(log = 1, log10 = 1, log2 = 1, log1p = 0, sqrt = 1, exp = 0, expm1 = 0, cosh = 0, sinh = 0, tan = 0,
+  logit = .5, qlogis = .5, probit = .5, qnorm = .5, cloglog = .5, acos = 0, asin = 0, atanh = 0, acosh = 2,
+  gamma = 1, lgamma = 1, digamma = 1, trigamma = 1, factorial = 1, lfactorial = 1)
+
+# ifelse(test, yes, no) 改寫成 test * yes + (1 - test) * no 時，沒選到的那一邊如果是 Inf 或 NaN，0 * Inf 會讓整列變成 NaN，
+# 導數也是。所以那一邊裡分母、log() 這類函數的引數 x 換成 on * x + off * 安全的值：選到時是 x，沒選到時結果有限
+dsl_guard_branch <- function(e, on, off) {
+  p <- \(z) call("(", z)
+  number <- function(x) {
+    while (is.call(x) && as.character(x[[1]])[1] %in% c("(", "-") && length(x) == 2L) x <- x[[2]]
+    is.numeric(x)
+  }
+  guard <- function(x, at) if (number(x)) x else p(call("+", call("*", p(on), p(x)), call("*", p(off), at)))
+  walk <- function(x) {
+    if (!is.call(x) || identical(x[[1]], as.name("["))) return(x)
+    for (k in seq_along(x)[-1]) if (!dsl_is_empty(x[[k]])) x[[k]] <- walk(x[[k]])
+    fn <- if (is.name(x[[1]])) as.character(x[[1]]) else ""
+    if (fn == "/" && length(x) == 3L) x[[3]] <- guard(x[[3]], 1)
+    if (fn %in% c("^", "pow") && length(x) == 3L && !(is.numeric(x[[3]]) && x[[3]] >= 1 && x[[3]] == round(x[[3]]))) {
+      x[[2]] <- guard(x[[2]], 1)
+      x[[3]] <- guard(x[[3]], 1)
+    }
+    if (fn %in% names(dsl_safe_at) && length(x) >= 2L) x[[2]] <- guard(x[[2]], dsl_safe_at[[fn]])
+    x
+  }
+  walk(e)
+}
+
 # 翻好的式子（一列一個向量）裡，R 只給一個數的寫法：
 # - ifelse(一個數, 向量, 向量) 只回傳第一個元素：改寫成 test * yes + (1 - test) * no，逐元素算
 # - 兩個引數的 max()、min() 是全部元素的最大值：停下來
@@ -1209,7 +1239,10 @@ dsl_vec_elementwise <- function(e, label) {
         while (is.call(a$test) && identical(a$test[[1]], as.name("("))) a$test <- a$test[[2]]
         is_logic <- is.call(a$test) && as.character(a$test[[1]])[1] %in% c("==", "!=", "<", ">", "<=", ">=", "&", "|", "!")
         if (!is_logic) a$test <- call("!=", p(a$test), 0)
-        return(p(call("+", call("*", p(a$test), p(a$yes)), call("*", p(call("-", 1, p(a$test))), p(a$no)))))
+        off <- call("-", 1, p(a$test))
+        yes <- dsl_guard_branch(a$yes, a$test, off)
+        no <- dsl_guard_branch(a$no, off, a$test)
+        return(p(call("+", call("*", p(a$test), p(yes)), call("*", p(off), p(no)))))
       }
     }
     x
@@ -1809,6 +1842,164 @@ dsl_dist_stmt <- function(s, ctx, iv) {
   Filter(Negate(is.null), list(first, dsl_loop(step, t, dim, from = 2L)))
 }
 
+# ---- 序位反應的切點是不是遞增 ----------------------------------------------------------------
+# info：n（列數）、sliced（式子裡有沒有切片）、ctx、data、axis（ordered() 變數的軸）、unknown（未知變數的敘述）、determ（確定性變數的式子）
+
+# 寫在 cutpoints 裡的式子有沒有一整個向量（切片、範圍、沒有索引的向量）
+dsl_cut_is_vec <- function(e, info) {
+  # 有切片時，長度等於列數的名字是每列一個數
+  if (is.name(e)) {
+    n <- prod(info$ctx$dims[[as.character(e)]] %||% 1L)
+    return(n > 1L && !(info$sliced && n == info$n))
+  }
+  if (!is.call(e) || dsl_is_reducer(e)) return(FALSE)
+  if (identical(e[[1]], as.name("["))) return(dsl_has_slice(e))
+  if (identical(e[[1]], as.name(":")) || identical(e[[1]], as.name("c"))) return(TRUE)
+  any(vapply(as.list(e)[-1], \(x) !dsl_is_empty(x) && dsl_cut_is_vec(x, info), logical(1)))
+}
+
+# 式子的正負號：1 一定是正的、-1 一定是負的、0 看不出來
+dsl_cut_sign <- function(e, info) {
+  if (is.numeric(e)) return(if (length(e) == 1L && !is.na(e)) sign(e) else 0)
+  v <- if (is.name(e)) as.character(e) else if (is.call(e) && identical(e[[1]], as.name("["))) as.character(e[[2]])
+  if (!is.null(v)) {
+    if (!is.null(info$data[[v]])) {
+      x <- info$data[[v]]
+      if (!is.numeric(x) || length(x) == 0L) return(0)
+      return(if (all(x > 0, na.rm = TRUE)) 1 else if (all(x < 0, na.rm = TRUE)) -1 else 0)
+    }
+    if (!is.null(info$determ[[v]])) return(dsl_cut_sign(info$determ[[v]], info))
+    s <- info$unknown[[v]]
+    if (is.null(s)) return(0)
+    num <- \(x) if (is.null(x)) NA else tryCatch(range(as.numeric(eval(x, info$ctx$env))), error = \(err) NA)
+    if (s$dist %in% c("half_normal", "half_flat", "lognormal", "exponential", "gamma", "inv_gamma", "beta", "beta_proportion",
+      "weibull", "pc_sd", "pc_prec")) return(1)
+    lo <- c(num(s$lower), if (identical(s$dist, "uniform")) num(s$args$lower))
+    hi <- c(num(s$upper), if (identical(s$dist, "uniform")) num(s$args$upper))
+    return(if (isTRUE(any(lo >= 0, na.rm = TRUE))) 1 else if (isTRUE(any(hi <= 0, na.rm = TRUE))) -1 else 0)
+  }
+  if (!is.call(e) || !is.name(e[[1]])) return(0)
+  f <- as.character(e[[1]])
+  a <- as.list(e)[-1]
+  sgn <- \(x) dsl_cut_sign(x, info)
+  same <- \(xs) {
+    k <- unique(vapply(xs, sgn, numeric(1)))
+    if (length(k) == 1L) k else 0
+  }
+  if (f == "(") return(sgn(a[[1]]))
+  if (f %in% c("exp", "ilogit", "plogis", "phi", "pnorm", "cosh", "sqrt", "abs")) return(1)
+  if (f == "-" && length(a) == 1L) return(-sgn(a[[1]]))
+  if (f == "-") return(if (sgn(a[[1]]) * sgn(a[[2]]) == -1) sgn(a[[1]]) else 0)
+  if (f %in% c("*", "/")) return(sgn(a[[1]]) * sgn(a[[2]]))
+  if (f == "^") return(if (sgn(a[[1]]) == 1 || is.numeric(a[[2]]) && a[[2]] %% 2 == 0) 1 else 0)
+  if (f == "ifelse") return(same(a[2:3]))
+  if (f %in% c("+", "min", "max", "pmin", "pmax", "sum", "prod", "mean") && !any(nzchar(names(a) %||% ""))) {
+    k <- same(a)
+    return(if (f == "prod" && k < 0) 0 else k)
+  }
+  0
+}
+
+# 切點式子的方向："const"（每列一個數）、"inc"（嚴格遞增）、"dec"，或 list(why, e) 說明看不出來的原因
+dsl_cut_dir <- function(e, info) {
+  if (!dsl_cut_is_vec(e, info)) return("const")
+  bad <- \(why, e, ...) list(why = why, e = e, ...)
+  go <- \(x) dsl_cut_dir(x, info)
+  turn <- c(const = "const", inc = "dec", dec = "inc")
+  if (is.name(e) || identical(e[[1]], as.name("["))) {
+    v <- as.character(if (is.name(e)) e else e[[2]])
+    idx <- if (is.name(e)) list(quote(expr = )) else as.list(e)[-(1:2)]
+    along <- which(vapply(idx, \(x) dsl_is_empty(x) || dsl_is_range(x), logical(1)))
+    if (length(along) != 1L) return(bad("shape", e))
+    # 範圍 1:3 遞增、3:1 遞減
+    way <- 1
+    if (!dsl_is_empty(idx[[along]])) {
+      r <- tryCatch(eval(idx[[along]], info$ctx$env), error = \(err) NULL)
+      if (length(r) > 1L) way <- sign(r[2] - r[1])
+    }
+    if (!is.null(info$data[[v]])) {
+      x <- info$data[[v]]
+      M <- if (is.null(dim(x))) matrix(x, 1) else {
+        o <- c(setdiff(seq_along(dim(x)), along), along)
+        matrix(aperm(x, o), ncol = dim(x)[along])
+      }
+      d <- if (ncol(M) > 1L) M[, -1, drop = FALSE] - M[, -ncol(M), drop = FALSE] else matrix(1)
+      return(if (all(way * d > 0, na.rm = TRUE)) "inc" else if (all(way * d < 0, na.rm = TRUE)) "dec" else bad("data", e, var = v))
+    }
+    ax <- info$axis[[v]]
+    if (is.null(ax)) return(bad("free", e, var = v))
+    if (along != ax) return(bad("axis", e, var = v, along = along, axis = ax))
+    return(if (way > 0) "inc" else "dec")
+  }
+  f <- if (is.name(e[[1]])) as.character(e[[1]]) else ""
+  a <- as.list(e)[-1]
+  if (f == "(") return(go(a[[1]]))
+  if (f == "-" && length(a) == 1L) {
+    d <- go(a[[1]])
+    return(if (is.list(d)) d else turn[[d]])
+  }
+  if (f %in% c("exp", "log1p", "expm1", "ilogit", "plogis", "phi", "pnorm", "atan", "tanh", "sinh", "asinh") && length(a) == 1L ||
+    f %in% c("log", "sqrt", "logit", "qlogis", "probit", "qnorm") && length(a) == 1L && dsl_cut_sign(a[[1]], info) == 1) {
+    return(go(a[[1]]))
+  }
+  if (f %in% c("+", "-")) {
+    d <- lapply(a, go)
+    miss <- Filter(is.list, d)
+    if (length(miss) > 0L) return(miss[[1]])
+    if (f == "-") d[[2]] <- turn[[d[[2]]]]
+    d <- setdiff(unlist(d), "const")
+    return(if (length(d) == 1L) d else bad("other", e))
+  }
+  if (f == "*" || f == "/") {
+    vec <- vapply(a, dsl_cut_is_vec, logical(1), info = info)
+    if (all(vec) || f == "/" && vec[2]) return(bad("other", e))
+    d <- go(a[[which(vec)]])
+    if (is.list(d)) return(d)
+    k <- dsl_cut_sign(a[[which(!vec)]], info)
+    if (k == 0) return(bad("sign", a[[which(!vec)]]))
+    return(if (k > 0) d else turn[[d]])
+  }
+  if (f == "ifelse" && length(a) == 3L && !dsl_cut_is_vec(a[[1]], info)) {
+    d <- lapply(a[2:3], go)
+    miss <- Filter(is.list, d)
+    if (length(miss) > 0L) return(miss[[1]])
+    if (identical(d[[1]], d[[2]])) return(d[[1]])
+  }
+  bad("other", e)
+}
+
+# 切點看不出來是遞增的就停，說明是哪一部分、要改成什麼
+dsl_check_cuts <- function(cp, dist, info) {
+  d <- dsl_cut_dir(cp, info)
+  # 一個切點（兩個類別）不必遞增；長度不對的在翻譯時檢查
+  if (identical(d, "inc") || identical(d, "const")) return(invisible())
+  txt <- deparse1(cp)
+  hint <- ". To skip this check, use strict = FALSE in dsl_translate() or cond_model(), or options(jaba.ir.strict = FALSE)"
+  why <- if (is.list(d)) d$why else "dec"
+  unknown <- if (is.list(d) && !is.null(d$var)) !is.null(info$unknown[[d$var]]) else FALSE
+  msg <- if (why == "free" && unknown) {
+    sprintf("cutpoints `%s` in %s() must be constrained with `|> ordered()`: write `%s ~ %s(...) |> ordered()`",
+      txt, dist, d$var, info$unknown[[d$var]]$dist)
+  } else if (why == "axis") {
+    sprintf("cutpoints `%s` in %s() slices axis %d, but `%s` is ordered along axis %d", txt, dist, d$along, d$var, d$axis)
+  } else if (why == "sign") {
+    v <- intersect(all.vars(d$e), c(names(info$unknown), names(info$data)))
+    v <- if (length(v) > 0L) v[1] else deparse1(d$e)
+    sprintf(paste0("cutpoints `%s` in %s() increase only if `%s` is positive, and it can be negative. ",
+      if (is.null(info$unknown[[v]])) "Give `%s` positive values" else
+        "Give `%s` a prior on positive values, like lognormal() or half_normal(), or lower = 0"), txt, dist, deparse1(d$e), v)
+  } else if (why == "data") {
+    sprintf("cutpoints `%s` in %s() must increase, but the values of `%s` in `data` do not increase", txt, dist, d$var)
+  } else if (why == "dec") {
+    sprintf("cutpoints `%s` in %s() decrease from the first to the last; they must increase. Change the sign", txt, dist)
+  } else {
+    sprintf(paste0("cannot see that cutpoints `%s` in %s() increase%s. Write them as one ordered() variable, plus or minus ",
+      "one value per row, or times one positive value per row"), txt, dist,
+      if (is.list(d) && !identical(d$e, cp)) sprintf(" (because of `%s`)", deparse1(d$e)) else "")
+  }
+  stop("jaba_model (strict): ", msg, hint, call. = FALSE)
+}
+
 # 解析有序軸（數字或具名維度字串；3D 必顯式指定 axis =）
 dsl_resolve_ordered_axis <- function(ord_spec, dims, dnames, name, ctx) {
   nd <- length(dims)
@@ -2280,7 +2471,8 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   maps <- list()
   ties <- list()
   ordered_out <- list()
-  ordered_declared <- character()
+  unknown_stmts <- list()
+  determ_values <- list()
   ordered_axis_map <- list()
   stoch_unknown_declared <- character()
   cut_vars <- character()
@@ -2301,7 +2493,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
           }
           if (isTRUE(strict) && !isTRUE(s$observed)) {
             stop(sprintf(
-              "jaba_model (strict): observed %s statement for `%s` must include `observed = TRUE` (or pass strict = FALSE)",
+              "jaba_model (strict): observed %s statement for `%s` must include `observed = TRUE` (or use strict = FALSE in dsl_translate() or cond_model())",
               if (!is.null(s$mixture)) "mixture()" else "loglik()", paste(s$lhs_vars, collapse = ", ")
             ), call. = FALSE)
           }
@@ -2325,7 +2517,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
           part_latent <- anyNA(data[[s$name]]) && !is.null(s$method)
           if (!part_latent) {
             stop(sprintf(
-              "jaba_model (strict): `%s` is in `data`; mark observed statements explicitly with `observed = TRUE` (or pass strict = FALSE)",
+              "jaba_model (strict): `%s` is in `data`; mark observed statements explicitly with `observed = TRUE` (or use strict = FALSE in dsl_translate() or cond_model())",
               s$name
             ), call. = FALSE)
           }
@@ -2510,47 +2702,22 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
         s$name, s$name), call. = FALSE)
     }
 
-    # strict 模式檢查：ordered_logistic / ordered_probit 的自由切點必須加上 |> ordered() 且切點切片軸須吻合 ordered(axis = )
-    if (isTRUE(strict) && s$kind %in% c("obs", "unknown") && s$dist %in% c("ordered_logistic", "ordered_probit")) {
-      cp <- s$args$cutpoints
-      cp_syms <- intersect(all.vars(cp), stoch_unknown_declared)
-      if (length(cp_syms) > 0L) {
-        cp_var <- if (is.name(cp)) {
-          as.character(cp)
-        } else if (is.call(cp) && identical(cp[[1]], as.name("[")) && is.name(cp[[2]])) {
-          as.character(cp[[2]])
-        } else {
-          NULL
-        }
-        if (is.null(cp_var) || !cp_var %in% ordered_declared) {
-          bad_cp <- cp_var %||% cp_syms[1L]
-          stop(sprintf(
-            "jaba_model (strict): cutpoints `%s` in %s() must be constrained with `|> ordered()` (e.g. `%s ~ normal(0, 5, ...) |> ordered()`, or pass strict = FALSE)",
-            deparse1(cp), s$dist, bad_cp
-          ), call. = FALSE)
-        }
-        if (is.call(cp) && identical(cp[[1]], as.name("["))) {
-          idx_cp <- as.list(cp)[-(1:2)]
-          emp_cp <- which(vapply(idx_cp, dsl_is_empty, logical(1)))
-          ord_ax_decl <- ordered_axis_map[[cp_var]]
-          if (length(emp_cp) == 1L && !is.null(ord_ax_decl) && !identical(as.integer(emp_cp), as.integer(ord_ax_decl))) {
-            stop(sprintf(
-              "jaba_model (strict): cutpoints `%s` in %s() slices axis %d, but `%s` is ordered along axis %d",
-              deparse1(cp), s$dist, emp_cp, cp_var, ord_ax_decl
-            ), call. = FALSE)
-          }
-        }
-      }
+    # strict 模式檢查：ordered_logistic / ordered_probit 的切點要看得出來是遞增的（dsl_check_cuts()）
+    if (isTRUE(strict) && s$kind %in% c("obs", "unknown") && s$dist %in% c("ordered_logistic", "ordered_probit") &&
+      length(intersect(all.vars(s$args$cutpoints), c(stoch_unknown_declared, names(determ_values)))) > 0L) {
+      dsl_check_cuts(s$args$cutpoints, s$dist, list(n = length(data[[s$name]]), sliced = dsl_has_slice(s$args$cutpoints),
+        ctx = ctx, data = data, axis = ordered_axis_map, unknown = unknown_stmts, determ = determ_values))
     }
 
     # 記錄未知隨機變數與 ordered 宣告
     if (s$kind == "unknown") {
       stoch_unknown_declared <- c(stoch_unknown_declared, s$name)
-      if (!is.null(s$ordered)) ordered_declared <- c(ordered_declared, s$name)
+      unknown_stmts[[s$name]] <- s
     }
 
     active_par_name <- s$name
     if (s$kind == "determ") {
+      determ_values[[s$name]] <- s$value
       n <- dsl_rows(s$value, ctx$dims)
       ctx$dims[[s$name]] <- n
       ctx$row_axis[[s$name]] <- dsl_row_axis(s$value, ctx, n, s$name)
