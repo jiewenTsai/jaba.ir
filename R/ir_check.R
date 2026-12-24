@@ -163,6 +163,23 @@ ir_check_scalar_rows <- function(ir) {
 }
 
 # 列層級的圖與宣告一致
+# 模型定義了一部分的未知變數：讀到沒有任何敘述定義、inits 也沒有給值的元素就停
+ir_check_defined <- function(ir, inits = list()) {
+  for (v in names(ir$def)) {
+    x <- ir$vars[[v]]
+    none <- is.na(ir$def[[v]])
+    if (x$data || all(none) || !any(none)) next
+    given <- inits[[v]]
+    if (!is.null(given) && identical(as.integer(dim(given) %||% length(given)), x$dims)) none <- none & is.na(as.vector(given))
+    at <- which(ir$reads$var == v)
+    at <- at[none[ir$reads$elem[at]]]
+    if (length(at) == 0L) next
+    stop(sprintf("jaba: `%s` is read in `%s`, but no statement gives it a distribution or a value",
+      ir_elem_names(ir, v, ir$reads$elem[at[1]]), deparse1(ir$decls[[ir$row_decl[ir$reads$row[at[1]]]]]$code)), call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
 ir_check_graph <- function(ir) {
   fail <- function(...) stop("jaba.ir: the IR is damaged: ", sprintf(...), call. = FALSE)
   need <- c("decls", "vars", "order", "gid0", "def", "reads", "edges", "row_decl", "row_stoch", "row_obs")

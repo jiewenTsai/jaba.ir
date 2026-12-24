@@ -39,6 +39,7 @@ ir_compile <- function(code, data = list(), inits = list()) {
   ir <- ir_set_values(ir, lapply(vars, ir_fill_value, data = data, inits = inits), data)
   ir_check_scalar_rows(ir)
   ir_check_cycles(ir)
+  ir_check_defined(ir, inits)
   ir_check_graph(ir)
   ir
 }

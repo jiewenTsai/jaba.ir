@@ -64,6 +64,8 @@
 #'   in R. `log.p = TRUE` stops: write `log(pnorm(...))`.
 #' * `sum()`, `prod()`, `mean()`, `min()`, `max()`, `inprod()` and
 #'   `%*%` inside a row.
+#'   `max(a, b)` and `min(a, b)` with two arguments compare the two values of the
+#'   row; `max(x)` with one argument is the largest element of `x`.
 #' * Your own function, when it works on one value at a time. It is tried on a
 #'   few numbers first; a function that mixes rows stops.
 #' * A function that needs the whole vector (`cumsum()`, `rev()`, `rank()`,

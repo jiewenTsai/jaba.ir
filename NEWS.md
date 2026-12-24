@@ -11,6 +11,7 @@ Models that were computed wrong without a message now stop, or are computed righ
 - A range where a row needs one value (`y ~ normal(b[1:3], 1)`) stops. Ranges in `sum()` and in vector arguments work.
 - An index in the data that is `NA`, 0, negative, not a whole number or too large stops in `ir_compile()`, with the
   name of the variable.
+- Reading an element that no statement defines (`b[4]` when the model has `b[1:3]`) stops in `ir_compile()`.
 - An element that depends on itself stops in `ir_compile()`. Before, only `ir_layer()` looked.
 - With as many rows as categories, a vector of that length in a vector argument stops when it can mean one value per
   row or one value per category. Index it to say which. Axis names are now also checked in statements with one axis.

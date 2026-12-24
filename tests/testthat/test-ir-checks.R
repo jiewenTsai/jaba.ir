@@ -62,6 +62,22 @@ test_that("chains stay legal in any order of the rows", {
   expect_identical(lev[ir$def$x[id]], depth + 1L)
 })
 
+test_that("reading an element that no statement defines stops", {
+  code <- quote({
+    for (i in 1:3) for (j in 1:2) b[i, j] ~ dnorm(0, 1)
+    y ~ dnorm(b[k, 1], 1)
+  })
+  expect_no_error(ir_compile(code, list(k = 3L, y = 0)))
+  expect_error(ir_compile(code, list(k = 4L, y = 0)), "`b\\[4, 1\\]` is read in .* no statement")
+  expect_error(ir_compile(code, list(k = 4L, y = 0), list(b = matrix(0, 3, 2))), "`b\\[4, 1\\]` is read in .* no statement")
+  # 起始值給了固定的元素：可以讀
+  start <- quote({
+    for (t in 2:4) x[t] ~ dnorm(x[t - 1], 1)
+  })
+  expect_no_error(ir_compile(start, list(), list(x = c(0, 0, 0, 0))))
+  expect_error(ir_compile(start, list()), "`x\\[1\\]` is read")
+})
+
 test_that("ir_compile() refuses indices that do not exist", {
   code <- quote({
     for (i in 1:3) theta[i] ~ dnorm(0, 1)
