@@ -141,8 +141,8 @@ test_that("the six reference models translate to Stan and PyMC", {
 
 # ---- jaba-golden（有原始 golden 資料時） ----
 golden_dir <- function() {
-  d <- Sys.getenv("JABA_GOLDEN_DIR", "~/Documents/ClaudePlayUbuntu/lab20261214/repos/jaba-golden/golden")
-  if (dir.exists(file.path(d, "cases"))) d else ""
+  d <- Sys.getenv("JABA_GOLDEN_DIR")
+  if (nzchar(d) && dir.exists(file.path(d, "cases"))) d else ""
 }
 golden_case <- function(id) {
   cs <- readRDS(file.path(golden_dir(), "cases", paste0(id, ".rds")))
