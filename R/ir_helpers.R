@@ -331,8 +331,8 @@ check_missing <- function(ir, data, layer_vars) {
     stoch_rows <- rows[ir$row_stoch[rows]]
     if (length(stoch_rows) == 0) {
       stop("jaba: data `", nm, "` has missing values but is not modeled (no `", nm, " ~ ...` declaration). ",
-        "Model it, or remove the rows with missing values. In rows whose outcome is also missing, you can write any ",
-        "number instead of NA: these rows are not used.", call. = FALSE)
+        "Model it, or remove the rows with missing values. Where the value is not used, you can write any number instead ",
+        "of NA: in rows whose outcome is also missing, and in rows where ifelse() takes the other branch.", call. = FALSE)
     }
     obs <- ir$observed[[nm]]
     elems <- split(seq_along(d), factor(d, levels = stoch_rows))

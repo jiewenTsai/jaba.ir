@@ -17,11 +17,12 @@ Status: under development. The interface may still change, the package is not on
     - Closed lexical scope (`data` + `coords` only; no silent `.GlobalEnv` leakage).
     - Canonical R link functions (`plogis`, `pnorm`, `qlogis`, `qnorm`).
     - Required `|> ordered()` on free cutpoints of `ordered_logistic()` and `ordered_probit()`.
-  - General $K$-component finite mixtures (`y ~ mixture(w, d1, ..., dK, observed = TRUE)` and joint `c(y, rt) ~ mixture(w, { ... }, ..., observed = TRUE)`) and custom `loglik()`.
+  - General $K$-component finite mixtures (`y ~ mixture(w, d1, ..., dK, observed = TRUE)` and joint `c(y, rt) ~ mixture(w, { ... }, ..., observed = TRUE)`) and custom `loglik()`. Your own functions are registered with `options(jaba.ir.custom_funs = list(name = f))`.
 - **Psychometric Primitives & Dimensional Safety**
   - `|> ordered(axis = )`: stick-breaking ascending transform with exact log-Jacobian for 1D/2D/3D cutpoints.
   - `|> tie(map)`: equality constraints composable with `|> fix()` and `|> ordered()`, lowering to one canonical free parameter per constraint group (zero prior double-counting).
   - `multi_normal(mu, sd = s, corr = R)`: direct covariance construction from `lkj_corr()` and SD vectors.
+  - Bounds (`lower =`, `upper =`) as one number, one per element, or one per row or column. `fix()` outside the range of the prior, and rounding of a continuous unknown (`round()`, `as.integer()`, `%%`), stop with the names.
   - PyMC-style named dimensions and `coords` (`dim = c("person", "item")` or `dim = c(person = N, item = J)`) with named-axis 2D/3D broadcasting.
   - 3D parameter arrays (`cut[item, , group]`), multi-variable `enumerate()` (Multilevel LCA), and first-order discrete Markov chains `markov(init, trans, dim = c(N, T)) |> enumerate()` (LTA / HMM).
 - **Smooth curves of a covariate (`smooth_basis()`, `smooth_curve()`)**

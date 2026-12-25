@@ -1,15 +1,33 @@
 # jaba.ir 0.6.0 (development)
 
-- New `smooth_basis()` and `smooth_curve()`: a smooth curve (P-spline) of an observed covariate, in the ordinary model
+New:
+
+- `smooth_basis()` and `smooth_curve()`: a smooth curve (P-spline) of an observed covariate, in the ordinary model
   language. `smooth_basis(x)` makes the data `line` and `wiggle`, the model writes
   `slope * line + wiggle %*% w` with `w ~ normal(0, curve_sd, dim = K) |> laplace()`, and `smooth_curve(fit, basis)`
   gives the curve with its band. `by =` makes one curve per group. splines is a new import.
+- `lower =` and `upper =` of a parameter with two or three dimensions take one number, an array with one value for every
+  element, or a vector as long as one axis. Other sizes stop, and the message says what is allowed.
+- `|> variational()` is another name for `|> vi()`; both are stored as the rule `"vi"`.
+- `jaba_model()` objects have a `print()` method: the number of statements and the code, in place of the raw list.
+- Drawing: `ir_graph_data()`, `ir_mermaid()`, `ir_dot()` and `ir_plot()` turn a compiled model into a node and an
+  edge table and write them as Mermaid text, Graphviz DOT text or a base R plot. Views: `"dag"`, `"moral"` (the DAG
+  plus the edges between unknown variables that meet in one declaration) and `"plan"` (the DAG labelled and coloured
+  by how each variable is handled). The base plot orders the nodes of a layer to reduce crossings. Another package
+  can pass graph data of its own, with its own roles, colours, shapes and edge labels; jaba and jaba.code do.
+- `?jaba_model` says how to register a function of your own, `options(jaba.ir.custom_funs = list(name = f))`, and which
+  values `fix()` and the bounds take. The message for missing data says when any number can stand in place of `NA`.
+
+Models that were computed wrong without a message now stop, warn, or are computed right. Other models keep their results.
+
 - A warning when a vector with one value per row is read by an index of fewer units: `curve[person]` where `curve` was
   made from one age per row, not one per person. The index is not out of range, so the model used to fit a wrong curve
   without a message.
-
-Models that were computed wrong without a message now stop, or are computed right. Other models keep their results.
-
+- `fix()` at a value outside the range of the prior (`lower`, `upper`, `uniform()`, or the distribution itself) stops
+  and names the element, the value and the range. Before, the density there was 0, or
+  the engine used a value inside the range without the fixed one.
+- `round()`, `signif()`, `floor()`, `ceiling()`, `trunc()`, `as.integer()`, `%%` and `%/%` of a continuous unknown stop.
+  The result jumps, and its derivative is 0 between the jumps. On data and on discrete variables they work as before.
 - `ifelse(n > 0, t1 / n, 0)` in a vector argument gave `NaN` in the rows with `n = 0`. The branch that is not taken no
   longer enters the value or the gradient.
 - Cutpoints may be written as an expression that increases: `k[item, ] - theta[person]`, `k[item, ] * s` with `s > 0`,
@@ -39,40 +57,32 @@ Models that were computed wrong without a message now stop, or are computed righ
 - An element that depends on itself stops in `ir_compile()`. Before, only `ir_layer()` looked.
 - With as many rows as categories, a vector of that length in a vector argument stops when it can mean one value per
   row or one value per category. Index it to say which. Axis names are now also checked in statements with one axis.
-- `ir_compile()` checks the finished graph. `ir_validate(ir, layer = FALSE)` does this for an IR without layers.
+
+For packages that use jaba.ir:
+
 - New `ir_logjoint(ir, values, by = c("total", "row"))`: the joint log density, evaluated row by row with its own
   density table. It is slow and strict, and meant as the reference when you test an engine.
-- The elimination tree of the graph plan has the new kind `"connected"`: some rows join the units (pairwise
-  comparisons, time series, crossed effects). Such models were labelled `"independent_1d"`, `"nested_tree"` or
-  `"product"`. `"nested_tree"` now also looks at the likelihood, not only at the priors.
-- `ir_cse()` no longer counts equal text on different loops as one expression, and long expressions no longer stop
-  the fit.
-- A graph plan has a `print()` method. It lists what the engines use apart from what is only detected.
-
-- `jaba_model()` objects have a `print()` method: the number of statements and the code, in place of the raw list.
-- `%||%` is no longer exported (it is in base R since 4.4.0, which the package requires).
-
+- `ir_compile()` checks the finished graph. `ir_validate(ir, layer = FALSE)` does this for an IR without layers.
 - `dsl_translate()` returns `labels`: for each variable, the labels of each axis, taken from the levels of the
   factor that indexes it or from `coords`. Backends use them to name parameter elements (`a[q01]` instead of
   `a[1]`). An axis indexed by two factors with different levels has no labels.
-
-- Two packages that use jaba.ir are renamed: the RTMB engine jaba is now jaba.rtmb, and jaba.cond is now jaba.
-  jaba.ir looks for the density and function tables of the RTMB engine in the namespace `jaba.rtmb`.
-
-* Drawing: `ir_graph_data()`, `ir_mermaid()`, `ir_dot()` and `ir_plot()` turn a compiled model into a node and an
-  edge table and write them as Mermaid text, Graphviz DOT text or a base R plot. Views: `"dag"`, `"moral"` (the DAG
-  plus the edges between unknown variables that meet in one declaration) and `"plan"` (the DAG labelled and coloured
-  by how each variable is handled). The base plot orders the nodes of a layer to reduce crossings. Another package
-  can pass graph data of its own, with its own roles, colours, shapes and edge labels; jaba and jaba.code do.
-* The graph plan no longer carries the IR. It keeps the declaration order and the dimensions of the variables
-  (`decl_order`, `var_dims`), which is all the drawing reads. Carrying the IR kept the whole of it alive in every
-  compiled model: a jaba model with 600 000 response rows went from 19 MB to 115 MB.
-* `|> variational()` is another name for `|> vi()`; both are stored as the rule `"vi"`.
-* `ir_graph_plan()` also returns `cse`, a table of shared subexpressions (`ir_cse()`), and its elimination tree
+- The elimination tree of the graph plan has the new kind `"connected"`: some rows join the units (pairwise
+  comparisons, time series, crossed effects). Such models were labelled `"independent_1d"`, `"nested_tree"` or
+  `"product"`. `"nested_tree"` now also looks at the likelihood, not only at the priors.
+- `ir_graph_plan()` also returns `cse`, a table of shared subexpressions (`ir_cse()`), and its elimination tree
   recognises `bifactor_multi` and `nested_tree` (`ir_detect_bifactor_multi()`, `ir_detect_nested_tree()`). These are
   detections: the backends use `bifactor_multi`; nothing evaluates the shared subexpressions once yet.
-* The error for a latent variable that is in no layer has the class `jaba_no_layer` and lists the variables in
+- A graph plan has a `print()` method. It lists what the engines use apart from what is only detected.
+- The graph plan no longer carries the IR. It keeps the declaration order and the dimensions of the variables
+  (`decl_order`, `var_dims`), which is all the drawing reads. Carrying the IR kept the whole of it alive in every
+  compiled model: a jaba model with 600 000 response rows went from 19 MB to 115 MB.
+- `ir_cse()` no longer counts equal text on different loops as one expression, and long expressions no longer stop
+  the fit.
+- The error for a latent variable that is in no layer has the class `jaba_no_layer` and lists the variables in
   `vars`, so that a backend can say it in the words of the model language.
+- `%||%` is no longer exported (it is in base R since 4.4.0, which the package requires).
+- Two packages that use jaba.ir are renamed: the RTMB engine jaba is now jaba.rtmb, and jaba.cond is now jaba.
+  jaba.ir looks for the density and function tables of the RTMB engine in the namespace `jaba.rtmb`.
 
 # jaba.ir 0.5.1
 

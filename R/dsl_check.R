@@ -167,11 +167,13 @@ dsl_check_funs <- function(e, ctx, where, in_red = FALSE, in_idx = FALSE) {
   }
   if (fn %in% dsl_reducers || startsWith(fn, "lpdf_") || fn %in% dsl_elementwise) {
     red <- in_red || dsl_is_reducer(e)
+    if (fn %in% dsl_round_funs) dsl_check_rounding(e, ctx, where)
     for (k in seq_along(e)[-1]) e[k] <- list(walk(e[[k]], red))
     return(e)
   }
   user <- user %||% dsl_user_fun(fn, ctx)
   if (!is.null(user)) {
+    dsl_check_rounding(e, ctx, where, user)
     if (!in_red && !dsl_probe_fun(user, as.list(e)[-1])) {
       stop(sprintf(paste0("jaba_model: `%s()` in `%s` does not work element by element: f(c(a, b)) differs from ",
         "c(f(a), f(b)). A statement is computed row by row, so this function would change its meaning. ",
@@ -202,6 +204,71 @@ dsl_check_funs <- function(e, ctx, where, in_red = FALSE, in_idx = FALSE) {
   stop(sprintf(paste0("jaba_model: `%s()` in `%s` works on a whole vector, but a statement is computed row by row, and %s: %s. ",
     "Use elementwise functions and %s, or index the elements you need"), fn, where, why, deparse1(e),
   paste0(dsl_reducers, "()", collapse = ", ")), call. = FALSE)
+}
+
+# 取整數與取餘數：對連續的未知數是一段一段的常數，中間是跳躍，梯度到處是 0。類別變數可以（(z - 1) %% 2）。
+# user：使用者的函數，看它的內容裡有沒有用到
+dsl_round_funs <- c("round", "signif", "floor", "ceiling", "trunc", "as.integer", "%%", "%/%")
+dsl_discrete <- c("bernoulli", "binomial", "categorical", "poisson", "negative_binomial", "zero_inflated_poisson",
+  "ordered_logistic", "ordered_probit", "partial_credit", "markov")
+
+dsl_check_rounding <- function(e, ctx, where, user = NULL) {
+  roots <- unique(unlist(ctx$cont_roots[intersect(all.vars(e), names(ctx$cont_roots))]))
+  if (length(roots) == 0L) return(invisible())
+  fn <- as.character(e[[1]])
+  if (is.call(e[[1]])) fn <- deparse1(e[[1]])
+  used <- if (is.null(user)) fn else if (is.primitive(user)) character() else intersect(all.names(body(user)), dsl_round_funs)
+  if (length(used) == 0L) return(invisible())
+  show <- function(f) if (grepl("^%", f)) paste0("`", f, "`") else paste0("`", f, "()`")
+  stop(sprintf(paste0("jaba_model: `%s` in `%s` %s the unknown `%s`. The result jumps and is flat between the jumps, ",
+    "so an optimizer or quadrature cannot use it. Write a smooth function of `%s`, or a variable with a few values: ",
+    "`z ~ categorical(p) |> enumerate()`. For cond_gibbs() write comparisons, for example (%s > 0) + (%s > 1)"),
+  deparse1(e), where, if (is.null(user)) paste("applies", show(used), "to") else paste("uses", show(used[1]), "on"),
+  paste(roots, collapse = "`, `"), roots[1], roots[1], roots[1]), call. = FALSE)
+}
+
+# fix() 的值要在先驗的範圍裡：lower、upper、uniform() 的兩端，與分配本身的範圍。範圍外的密度是 0，各引擎的處理不一樣，
+# 所以在這裡停。界限上的值可以（lognormal() 與 inv_gamma() 的 0 除外，那裡密度是 0）。界限含未知數時不檢查
+dsl_check_fix <- function(name, vals, dims, stmt, dist, ctx) {
+  vals <- as.vector(vals)
+  set <- which(!is.na(vals))
+  if (length(set) == 0L) return(invisible())
+  loops <- list()
+  while (is.call(stmt) && identical(stmt[[1]], as.name("for"))) {
+    loops[[as.character(stmt[[2]])]] <- seq_len(as.integer(stmt[[3]][[3]]))
+    stmt <- stmt[[4]]
+  }
+  d <- stmt[[3]]
+  env <- dsl_index_env(ctx)
+  grid <- if (length(loops) > 0L) as.list(expand.grid(loops[order(match(names(loops), as.character(as.list(stmt[[2]])[-(1:2)])))]))
+  at <- function(b) {
+    x <- tryCatch(suppressWarnings(as.numeric(eval(b, grid, env))), error = \(err) NA_real_)
+    if (length(x) %in% c(1L, length(vals))) rep_len(x, length(vals)) else rep(NA_real_, length(vals))
+  }
+  unit <- dist %in% c("beta", "beta_proportion")
+  pos <- unit || dist %in% c("lognormal", "exponential", "gamma", "inv_gamma", "weibull", "half_normal", "half_flat", "pc_sd", "pc_prec")
+  lo <- rep(if (pos) 0 else -Inf, length(vals))
+  hi <- rep(if (unit) 1 else Inf, length(vals))
+  narrow <- function(a, b) {
+    lo <<- pmax(lo, at(a), na.rm = TRUE)
+    hi <<- pmin(hi, at(b), na.rm = TRUE)
+  }
+  if (identical(d[[1]], as.name("T"))) {
+    narrow(d[[3]], d[[4]])
+    d <- d[[2]]
+  }
+  if (dist == "uniform") narrow(d$min, d$max)
+  tol <- 1e-10 * pmax(1, abs(vals))
+  out <- set[vals[set] < (lo - tol)[set] | vals[set] > (hi + tol)[set] | (dist %in% c("lognormal", "inv_gamma") & vals[set] <= 0)]
+  if (length(out) == 0L) return(invisible())
+  shown <- vapply(utils::head(out, 3L), \(k) {
+    el <- if (length(vals) == 1L) name else sprintf("%s[%s]", name, paste(arrayInd(k, dims), collapse = ", "))
+    range <- if (is.finite(hi[k]) && is.finite(lo[k])) sprintf("between %.4g and %.4g", lo[k], hi[k]) else
+      if (is.finite(lo[k])) sprintf("%s %.4g", if (vals[k] == lo[k]) "above" else "from", lo[k]) else sprintf("up to %.4g", hi[k])
+    sprintf("%s = %.4g, but its prior allows values %s", el, vals[k], range)
+  }, "")
+  stop(sprintf("jaba_model: fix() for `%s` is outside the range of its prior: %s%s. Fix it inside the range, or change the prior",
+    name, paste(shown, collapse = "; "), if (length(out) > 3L) sprintf(" (and %d more)", length(out) - 3L) else ""), call. = FALSE)
 }
 
 dsl_random_funs <- c("sample", "sample.int", paste0("r", c("norm", "unif", "exp", "gamma", "beta", "binom", "pois", "t", "chisq",

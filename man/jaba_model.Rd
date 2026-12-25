@@ -44,6 +44,11 @@ A latent variable takes its rule from a pipe after its declaration:
 Once one latent variable carries a rule, the backends no longer assign the others automatically: each latent
 variable needs its own rule.
 }
+\section{Bounds and fixed values}{
+\code{x ~ dist(..., lower =, upper =)} sets bounds, for the distributions that can be truncated. With \code{dim = n} a
+bound is one number or \code{n} numbers. For a matrix parameter it is one number, a matrix with one value for every
+element, or a vector as long as one axis. The values of \code{|> fix()} must lie in the range of the prior.
+}
 \section{What an expression may contain}{
 An expression is evaluated row by row, so the functions in it must work on one value at a time.
 \itemize{
@@ -56,8 +61,12 @@ An expression is evaluated row by row, so the functions in it must work on one v
   row; \code{max(x)} with one argument is the largest element of \code{x}.
   An index with one value per row stays one value per row in them: \code{sum(X[row, ] * b)} is a sum for every row,
   and \code{sum(a[p])} stops. For the sum over all rows, name the vector first: \code{v <- a[p]}, then \code{sum(v)}.
-\item Your own function, when it works on one value at a time. It is tried on a few numbers first; a function that
-  mixes rows stops.
+\item Your own function, when it works on one value at a time. Register it before you fit, so that every engine finds it:
+  \code{options(jaba.ir.custom_funs = list(softplus = function(x) log1p(exp(x))))}. It is tried on a few numbers
+  first; a function that mixes rows stops.
+\item \code{round()}, \code{signif()}, \code{floor()}, \code{ceiling()}, \code{trunc()}, \code{as.integer()},
+  \code{\%\%} and \code{\%/\%} of data or of a discrete variable. Of a continuous unknown they stop: the result jumps,
+  and its derivative is 0 between the jumps.
 \item A function that needs the whole vector (\code{cumsum()}, \code{rev()}, \code{rank()}, \code{scale()},
   \code{length()}, ...) may be used on data only. It is then computed once from the complete data. On a parameter it
   stops, and so does \code{softmax()}: use \code{categorical(logit = )}.

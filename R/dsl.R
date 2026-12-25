@@ -41,7 +41,12 @@
 #'   `|> enumerate()`, `|> vi()`, or `|> latent()`: a latent variable, either
 #'   with an explicit marginalization strategy or deferred via `latent()` and
 #'   assigned through [dsl_set_inference()] or `dsl_translate(..., inference = )`.
-#' * `x ~ dist(...) |> fix(values)`: fix selected elements (`NA` for free).
+#' * `x ~ dist(..., lower =, upper =)`: bounds, for the distributions that can be
+#'   truncated. For `dim = n` a bound is one number or `n` numbers. For a matrix
+#'   parameter it is one number, a matrix with one value for every element, or a
+#'   vector as long as one axis.
+#' * `x ~ dist(...) |> fix(values)`: fix selected elements (`NA` for free). The
+#'   values must lie in the range of the prior.
 #' * `x ~ dist(...) |> tie(map)`: constrain elements sharing the same non-`NA`
 #'   label to a single free parameter (composable with `fix()`, `ordered()`,
 #'   and `cut()`).
@@ -70,8 +75,13 @@
 #'   An index with one value per row stays one value per row in them:
 #'   `sum(X[row, ] * b)` is a sum for every row, and `sum(a[p])` stops. For the sum
 #'   over all rows, name the vector first: `v <- a[p]`, then `sum(v)`.
-#' * Your own function, when it works on one value at a time. It is tried on a
-#'   few numbers first; a function that mixes rows stops.
+#' * Your own function, when it works on one value at a time. Register it before
+#'   you fit, so that every engine finds it:
+#'   `options(jaba.ir.custom_funs = list(softplus = function(x) log1p(exp(x))))`.
+#'   It is tried on a few numbers first; a function that mixes rows stops.
+#' * `round()`, `signif()`, `floor()`, `ceiling()`, `trunc()`, `as.integer()`,
+#'   `%%` and `%/%` of data or of a discrete variable. Of a continuous unknown
+#'   they stop: the result jumps, and its derivative is 0 between the jumps.
 #' * A function that needs the whole vector (`cumsum()`, `rev()`, `rank()`,
 #'   `scale()`, `length()`, ...) may be used on data only. It is then computed
 #'   once from the complete data. On a parameter it stops, and so does
@@ -794,6 +804,19 @@ dsl_truncate <- function(dcall, s, ctx, n, i) {
     dsl_index(b, ctx$dims, n, i)
   }
   call("T", dcall, bound(s$lower, -Inf), bound(s$upper, Inf))
+}
+
+# 矩陣或三維參數的界限：對到軸以後每個元素要剩一個數
+dsl_check_bound <- function(s, b, dim, ctx) {
+  left <- setdiff(all.vars(s[[b]]), names(Filter(\(d) identical(as.integer(d), 1L), ctx$dims)))
+  bad <- Filter(\(v) is.null(ctx$dims[[v]]) || prod(ctx$dims[[v]]) > 1L, left)
+  rows <- tryCatch(dsl_rows(s[[b]], ctx$dims), error = \(err) NA_integer_)
+  if (identical(rows, 1L)) return(invisible())
+  size <- paste(dim, collapse = " x ")
+  what <- if (length(bad) == 1L) sprintf(", and `%s` has %s", bad, paste(ctx$dims[[bad]], collapse = " x ")) else ""
+  stop(sprintf(paste0("jaba_model: `%s` of `%s` does not fit its dimensions %s%s. It can be one number, a %s array with one value ",
+    "for every element, or a vector as long as one axis (%s), when the axes differ in length or have names"), b, s$name, size, what, size,
+  paste(dim, collapse = " or ")), call. = FALSE)
 }
 
 dsl_is_empty <- function(x) is.symbol(x) && !nzchar(as.character(x))
@@ -1705,8 +1728,13 @@ dsl_dist_stmt <- function(s, ctx, iv) {
       idx_vars <- list(i, j, k)[seq_along(dim)]
       tmp_env <- new.env(parent = emptyenv())
       tmp_env$map <- list()
-      s$args <- lapply(s$args, dsl_broadcast_arg, target_name = s$name, target_dims = dim,
-        target_dnames = dnames, idx_vars = idx_vars, ctx = ctx, tmp_env = tmp_env)
+      by_axis <- function(e) dsl_broadcast_arg(e, target_name = s$name, target_dims = dim, target_dnames = dnames,
+        idx_vars = idx_vars, ctx = ctx, tmp_env = tmp_env)
+      s$args <- lapply(s$args, by_axis)
+      for (b in c("lower", "upper")) if (!is.null(s[[b]])) {
+        s[[b]] <- by_axis(s[[b]])
+        dsl_check_bound(s, b, dim, ctx)
+      }
       da <- dsl_dist_args(s, ctx, 1L, i)
       rhs <- do.call(substitute, list(dsl_truncate(spec$ir(da$args), s, ctx, 1L, i), tmp_env$map))
       for (nm in names(tmp_env$map)) ctx$dims[[nm]] <- NULL
@@ -2134,6 +2162,7 @@ dsl_tie_stmt <- function(s, ctx, iv) {
   prior_lhs <- if (M == 1L) free_sym else call("[", free_sym, iv$i)
   prior_stmt <- call("~", prior_lhs, dsl_truncate(spec$ir(da$args), s_free, ctx, M, iv$i))
   prior_code <- if (M == 1L) prior_stmt else dsl_loop(prior_stmt, iv$i, M)
+  dsl_check_fix(s$name, fix_vec, dims, prior_stmt, s$dist, ctx)
   ctx$dims[[free_name]] <- M
 
   # 驗證 ordered() + tie() 的嚴格遞增區塊對應到 free_name
@@ -2460,6 +2489,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   ctx$stoch_names <- defined
   ctx$determ_names <- defined[vapply(stmts, \(s) identical(s$kind, "determ"), logical(1))]
   ctx$row_axis <- list()
+  ctx$cont_roots <- list()
   ctx$data_names <- names(data)
   ctx$simplex_vars <- character()
   ctx$taken <- c(taken, unlist(lapply(iv, as.character)))
@@ -2535,6 +2565,13 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
     }
 
     s <- dsl_check_stmt(s, ctx)
+    # 連續的未知數，與由它算出來的量（取整數的檢查用）
+    if (s$kind == "determ") {
+      roots <- unique(unlist(ctx$cont_roots[intersect(all.vars(s$value), names(ctx$cont_roots))]))
+      if (length(roots) > 0L) ctx$cont_roots[[s$name]] <- roots
+    } else if (!isTRUE(s$standalone_ll) && (s$kind == "unknown" || !is.null(s$method)) && !isTRUE(s$dist %in% dsl_discrete)) {
+      ctx$cont_roots[[s$name]] <- s$name
+    }
 
     # 任意 K 成分 mixture() 降階為 log_mix（2 成分純量權重）或 log_mix_k（K >= 2 向量權重）
     if (!is.null(s$mixture)) {
@@ -2735,7 +2772,8 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
       }
       active_par_name <- ts$free_var
     } else {
-      out <- c(out, dsl_dist_stmt(s, ctx, iv))
+      code_s <- dsl_dist_stmt(s, ctx, iv)
+      out <- c(out, code_s)
     }
 
     if (!is.null(s$censor)) {
@@ -2767,6 +2805,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
       if (length(vals) != n_el) {
         stop(sprintf("jaba_model: fix() for `%s` needs %d values (NA for the ones to estimate)", s$name, n_el), call. = FALSE)
       }
+      dsl_check_fix(s$name, vals, dims_v, code_s[[1L]], s$dist, ctx)
       if (length(dims_v) >= 2L) vals <- array(vals, dim = dims_v)
       free_mask <- is.na(vals)
       fixes[[s$name]] <- vals
