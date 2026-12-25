@@ -352,3 +352,14 @@ test_that("max() of two vectors in a vector argument stops and names pmax()", {
   hand <- sum(dnorm(unlist(v), 0, 2, log = TRUE)) + sum(dnorm(d$Y, rep(v$t2 - max(v$t1), each = 3), 1, log = TRUE))
   expect_equal(lj(m("t2 - max(t1)"), d, v), hand)
 })
+
+test_that("stukel() is increasing and logistic at 0 for every sign of its parameters", {
+  f <- jaba.ir:::ir_builtin_funs$stukel
+  x <- seq(-3, 3, 0.05)
+  expect_equal(f(x, 0, 0), plogis(x))
+  for (a in c(-0.5, 0.3)) for (b in c(-0.5, 0.3)) {
+    expect_true(all(diff(f(x, a, b)) > 0))
+    expect_equal(f(x, a, b), 1 - f(-x, b, a))
+  }
+  expect_equal(f(1, -0.5, 0), plogis(2 * log(1.5)))
+})

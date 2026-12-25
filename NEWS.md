@@ -23,6 +23,8 @@ Models that were computed wrong without a message now stop, warn, or are compute
 - A warning when a vector with one value per row is read by an index of fewer units: `curve[person]` where `curve` was
   made from one age per row, not one per person. The index is not out of range, so the model used to fit a wrong curve
   without a message.
+- `stukel(eta, a1, a2)` had the wrong sign in the tail whose parameter is negative: `stukel(1, -0.5, 0)` was 0.308 and is
+  0.692 now.
 - `fix()` at a value outside the range of the prior (`lower`, `upper`, `uniform()`, or the distribution itself) stops
   and names the element, the value and the range. Before, the density there was 0, or
   the engine used a value inside the range without the fixed one.

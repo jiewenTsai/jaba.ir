@@ -754,9 +754,11 @@ ir_builtin_funs <- list(
     m + log(Reduce(`+`, lapply(terms, \(t) exp(t - m))))
   },
   stukel = function(eta, a1, a2) {
+    up <- pmax(eta, 0)
+    lo <- pmin(eta, 0)
     h <- ifelse(eta >= 0,
-      if (abs(a1) < 1e-8) eta else if (a1 > 0) (exp(a1 * eta) - 1) / a1 else -log1p(-a1 * eta) / (-a1),
-      if (abs(a2) < 1e-8) eta else if (a2 > 0) -(exp(-a2 * eta) - 1) / a2 else log1p(a2 * eta) / (-a2)
+      if (abs(a1) < 1e-8) up else if (a1 > 0) (exp(a1 * up) - 1) / a1 else -log1p(-a1 * up) / a1,
+      if (abs(a2) < 1e-8) lo else if (a2 > 0) -(exp(-a2 * lo) - 1) / a2 else log1p(a2 * lo) / a2
     )
     stats::plogis(h)
   }
