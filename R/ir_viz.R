@@ -409,7 +409,9 @@ ir_plot <- function(x, view = c("plan", "dag", "moral"), engine = c("base", "Dia
   on.exit(graphics::par(old_par), add = TRUE)
 
   title_txt <- main %||% gd$title %||% sprintf("jaba.ir graph (%s%s)", view,
-    if (!is.null(gd$elim_tree$kind) && !identical(gd$elim_tree$kind, "none")) paste0(", tree: ", gd$elim_tree$kind) else "")
+    if (!is.null(gd$elim_tree$kind) && !identical(gd$elim_tree$kind, "none")) {
+      paste0(", structure: ", gd$elim_tree$kind, if (isFALSE(gd$elim_tree$used)) " (detected only)")
+    } else "")
   graphics::plot.new()
   graphics::plot.window(xlim = c(-0.04, 1.04), ylim = c(-0.14, 1.10))
   graphics::title(main = title_txt, cex.main = 1.05)

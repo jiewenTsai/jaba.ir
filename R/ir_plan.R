@@ -381,6 +381,22 @@ ir_prior_scale <- function(ir, v, data = ir$inputs, link = 1) {
   if (is.finite(s) && s > 0) signif(s, 3) else link
 }
 
+# 列 g 可能的值的範圍：support 和這一列自己的 lower、upper 的交集。算不出來或範圍是空的就用 support
+ir_row_range <- function(ir, g, support) {
+  d <- ir$decls[[ir$row_decl[g]]]
+  if (!isTRUE(d$truncated)) return(support)
+  rhs <- as.list(d$rhs)
+  index <- as.list(as.data.frame(d$grid[g - ir$gid0[ir$row_decl[g]], , drop = FALSE]))
+  env <- list2env(c(ir$inputs, ir$values), parent = ir_fun_env())
+  bound <- function(e, default) {
+    if (is.null(e)) return(default)
+    out <- suppressWarnings(tryCatch(as.numeric(eval(e, index, env)), error = function(err) NA_real_))
+    if (length(out) == 1L && !is.na(out)) out else default
+  }
+  out <- c(max(support[1L], bound(rhs$lower_, -Inf)), min(support[2L], bound(rhs$upper_, Inf)))
+  if (out[1L] < out[2L]) out else support
+}
+
 # 補齊未知變數的預設起始值（支援常數／呼叫式截斷界、1D 與正支撐 ordered_blocks、以及 fix() 錨點）
 ir_fill_inits <- function(ir, vars = NULL, mult = character(), roles = NULL, scale = list(),
                           fix = list(), ordered = list(), user_init_vars = character()) {
@@ -392,7 +408,7 @@ ir_fill_inits <- function(ir, vars = NULL, mult = character(), roles = NULL, sca
     role <- if (v %in% names(roles)) roles[[v]] else "coef"
     u <- if (is.null(scale[[v]])) 1 else scale[[v]]
     was_na <- is.na(ir$values[[v]])
-    sup_v <- ir_var_support(ir, v, est_vars = est_all)$support
+    sup_all <- sup_v <- ir_var_support(ir, v, est_vars = est_all)$support
     for (g in ir_latent_rows(ir, v)) {
       el <- ir_row_elems(ir, g)
       cur <- ir$values[[v]][el]
@@ -427,6 +443,8 @@ ir_fill_inits <- function(ir, vars = NULL, mult = character(), roles = NULL, sca
       if (in_support && length(val) == 1L && dist %in% c(ir_positive_dists, "dunif", "dt", "dnorm", "dlogis")) {
         val <- start_scale
       }
+      # 這一列自己的界（lower、upper 是資料向量時各列不同），和整個變數的範圍取交集
+      sup_v <- ir_row_range(ir, g, sup_all)
       if (length(val) == 1L && (val <= sup_v[1L] || val >= sup_v[2L])) {
         step_u <- if (is.finite(u) && u > 0) u else 1
         val <- if (is.finite(sup_v[1L]) && is.finite(sup_v[2L])) {
@@ -444,6 +462,7 @@ ir_fill_inits <- function(ir, vars = NULL, mult = character(), roles = NULL, sca
       cur[is.na(cur)] <- if (is.matrix(val)) val[is.na(cur)] else rep_len(val, n)[is.na(cur)]
       ir$values[[v]][el] <- as.vector(cur)
     }
+    sup_v <- sup_all
     # 切點或 ordered() 變數：按 ordered_blocks 與支撐域（含正支撐、雙側有界與 fix() 錨點）嚴格遞增排開
     is_ord <- v %in% ord_names
     if ((is_ord || role == "cut") && !(v %in% user_init_vars && !any(was_na))) {

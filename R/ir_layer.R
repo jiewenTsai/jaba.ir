@@ -9,7 +9,8 @@
 #   idx         每個估計變數要估計的元素（變數內行優先的位置）
 #   est_rows    估計元素所在的隨機列
 #   calc        估計變數下游的列（ML 時不含 fixed 的先驗列）
-#   mz          邊際化的設定（marg_setup()），沒有時 NULL
+#   mz          第一個邊際化變數的設定（marg_setup()），沒有時 NULL。變數可能不只一個：用 mz_list
+#   mz_list     每個邊際化變數各一份設定，依名稱排好
 #   keep_row    隨機列裡要進目標函數的：觀測列與估計元素的列
 #   need_det    決定性列裡要算的：保留列的上游（其餘是生成量）
 #   row_in_obj  每一列是否進目標函數（codegen 的 decl_gids() 依這個取列）
