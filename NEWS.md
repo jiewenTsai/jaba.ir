@@ -1,5 +1,13 @@
 # jaba.ir 0.6.0 (development)
 
+- New `smooth_basis()` and `smooth_curve()`: a smooth curve (P-spline) of an observed covariate, in the ordinary model
+  language. `smooth_basis(x)` makes the data `line` and `wiggle`, the model writes
+  `slope * line + wiggle %*% w` with `w ~ normal(0, curve_sd, dim = K) |> laplace()`, and `smooth_curve(fit, basis)`
+  gives the curve with its band. `by =` makes one curve per group. splines is a new import.
+- A warning when a vector with one value per row is read by an index of fewer units: `curve[person]` where `curve` was
+  made from one age per row, not one per person. The index is not out of range, so the model used to fit a wrong curve
+  without a message.
+
 Models that were computed wrong without a message now stop, or are computed right. Other models keep their results.
 
 - `ifelse(n > 0, t1 / n, 0)` in a vector argument gave `NaN` in the rows with `n = 0`. The branch that is not taken no

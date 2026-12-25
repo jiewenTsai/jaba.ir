@@ -387,12 +387,24 @@ dsl_check_index <- function(e, ctx, where) {
         val <- tryCatch(suppressWarnings(eval(en, dsl_index_env(ctx))), error = function(err) NULL)
         if (is.null(val)) next
         ir_check_index(val, d[a], deparse1(en), v, if (length(d) > 1L) a, where, allow_na = any(vars %in% ctx$stoch_names))
+        dsl_check_unit(val, d[a], ix, e, v, a, ctx)
       }
     }
     return(e)
   }
   for (k in seq_along(e)[-1]) if (!dsl_is_empty(e[[k]])) dsl_check_index(e[[k]], ctx, where)
   e
+}
+
+# 一列一個值的向量（或矩陣的列）卻用單位的索引去讀：curve[person] 的 curve 應該一人一個值。
+# 維度檢查抓不到，因為索引沒有超出範圍。每個索引值都重複、而且只讀到前半的時候才警告（y[prev] 這種往前一列的不算）
+dsl_check_unit <- function(val, size, ix, e, v, axis, ctx) {
+  if (axis != 1L || !is.name(ix) || !v %in% c(ctx$data_names, ctx$determ_names) || size < 4 || length(val) != size) return(invisible())
+  top <- suppressWarnings(max(as.numeric(val), na.rm = TRUE))
+  if (!isTRUE(top <= size / 2)) return(invisible())
+  warning(sprintf(paste("jaba_model: `%s` has %d values, one per row of `%s`, but `%s` reads only the first %d.",
+    "Give one value per `%s` (%d values), or write `%s` without the index `%s`"),
+  v, as.integer(size), as.character(ix), deparse1(e), as.integer(top), as.character(ix), as.integer(top), v, as.character(ix)), call. = FALSE)
 }
 
 # 索引的求值環境：資料與常數；x[i, j] 逐元素取

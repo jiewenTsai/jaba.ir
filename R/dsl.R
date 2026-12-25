@@ -2458,6 +2458,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   ctx$env <- list2env(data, parent = if (isTRUE(strict)) baseenv() else model$env)
   ctx$fun_env <- model$env
   ctx$stoch_names <- defined
+  ctx$determ_names <- defined[vapply(stmts, \(s) identical(s$kind, "determ"), logical(1))]
   ctx$row_axis <- list()
   ctx$data_names <- names(data)
   ctx$simplex_vars <- character()
