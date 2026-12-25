@@ -535,6 +535,30 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
       ft <- j2p_fix_tie_spec(s, sh, data)
       ctx$skip_data <- union(ctx$skip_data, ft$skip_vars)
       fv_nm <- paste0(nm, "_fix_val")
+      # fix(as_data = TRUE)：固定值是先驗的觀測值
+      if (!is.null(ft$held_idx)) {
+        hi_nm <- paste0(nm, "_held_idx"); hn_nm <- paste0("n_held_", nm); hv_nm <- paste0(nm, "_fixed")
+        ctx$extra_data[[hn_nm]] <- length(ft$held_idx)
+        ctx$extra_data[[hi_nm]] <- as.array(ft$held_idx)
+        ctx$extra_data[[hv_nm]] <- as.array(ft$held_val)
+        ctx$extra_decls <- c(ctx$extra_decls, sprintf("int<lower=0> %s;", hn_nm), sprintf("array[%s] int %s;", hn_nm, hi_nm),
+          sprintf("vector[%s] %s;", hn_nm, hv_nm))
+        add("model", sprintf("%s ~ %s;", hv_nm, stan_dist(j2p_args_at(s, ctx, ft$dims, hi_nm, ft$has_tie))))
+      }
+      # 全部固定：只有常數
+      if (ft$n_free == 0L) {
+        ctx$extra_data[[fv_nm]] <- ft$fix_val
+        ctx$extra_decls <- c(ctx$extra_decls, sprintf("%s %s;", decl(sh, dimc), fv_nm))
+        add("tpar", sprintf("%s %s = %s;", decl(sh, dimc), nm, fv_nm))
+        ctx$sym[[nm]] <- sh
+        next
+      }
+      if (ft$scalar) {
+        add("par", sprintf("real%s %s;", bnd(b), nm))
+        if (!is.null(d <- stan_dist(s))) add("model", sprintf("%s ~ %s;", nm, d))
+        ctx$sym[[nm]] <- sh
+        next
+      }
       nf_nm <- paste0("n_free_", nm)
       nfill_nm <- if (ft$has_tie) paste0("n_fill_", nm) else nf_nm
       src_nm <- paste0(nm, "_src_idx")
@@ -573,7 +597,7 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
         add("tpar", sprintf("matrix[%s, %s] %s = %s;", dimc[1], dimc[2], nm, fv_nm))
         add("tpar", sprintf("for (k in 1:%s) %s[%s[k], %s[k]] = %s;", nfill_nm, nm, fr_nm, fc_nm, rhs_free))
       }
-      d <- stan_dist(s)
+      d <- stan_dist(j2p_args_at(s, ctx, ft$dims, paste0(nm, "_free_idx"), ft$has_tie))
       if (!is.null(d)) add("model", sprintf("%s_free ~ %s;", nm, d))
       ctx$sym[[nm]] <- sh
       next
@@ -1328,30 +1352,58 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
     sp <- shp(s, sh)
     if (!is.null(s$fix) || !is.null(s$tie)) {
       ft <- j2p_fix_tie_spec(s, sh, data)
-      inner_dist <- pymc_dist(s, shape = NULL)
+      s_free <- j2p_args_at(s, ctx, ft$dims, paste0(nm, "_free_idx"), ft$has_tie)
       fv_nm <- paste0(nm, "_fix_val")
       src_nm <- paste0(nm, "_src_idx")
       ctx$extra_data[[fv_nm]] <- ft$fix_val
       ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"float64\")", fv_nm, fv_nm))
+      # fix(as_data = TRUE)：固定值是先驗的觀測值
+      if (!is.null(ft$held_idx)) {
+        hi_nm <- paste0(nm, "_held_idx"); hv_nm <- paste0(nm, "_fixed")
+        ctx$extra_data[[hi_nm]] <- as.array(ft$held_idx - 1L)
+        ctx$extra_data[[hv_nm]] <- as.array(ft$held_val)
+        ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"int64\")", hi_nm, hi_nm),
+          sprintf("%s = data[\"%s\"].astype(\"float64\")", hv_nm, hv_nm))
+        s_held <- j2p_args_at(s, ctx, ft$dims, hi_nm, ft$has_tie)
+        s_held$name <- hv_nm
+        add(pymc_dist(s_held, obs = hv_nm))
+      }
+      if (ft$n_free == 0L) {
+        add(sprintf("%s = pm.Deterministic(\"%s\", pt.as_tensor_variable(%s))", vnm, nm, fv_nm))
+        ctx$sym[[nm]] <- sh
+        next
+      }
+      s_free$name <- if (ft$scalar) nm else paste0(nm, "_free")
+      shape_free <- if (!ft$scalar) as.character(ft$n_free)
+      free_call <- pymc_dist(s_free, shape = shape_free)
+      if (!is.null(s$lower) || !is.null(s$upper)) {
+        b <- j2p_bounds(s, data)
+        inner <- sub("^pm\\.(\\w+)\\(\"[^\"]*\", ", "pm.\\1.dist(", pymc_dist(s_free))
+        free_call <- sprintf("pm.Truncated(\"%s\", %s, lower=%s, upper=%s%s)", s_free$name, inner, b$lo %||% "None", b$hi %||% "None",
+          if (is.null(shape_free)) "" else paste0(", shape=", shape_free))
+      }
+      if (ft$scalar) {
+        add(sprintf("%s = %s", vnm, free_call))
+        ctx$sym[[nm]] <- sh
+        next
+      }
       if (ft$has_tie) {
-        ctx$extra_data[[src_nm]] <- as.integer(ft$src_idx - 1L)
+        ctx$extra_data[[src_nm]] <- as.array(ft$src_idx - 1L)
         ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"int64\")", src_nm, src_nm))
       }
-      free_call <- sub(sprintf("^pm\\.(\\w+)\\(\"%s\"", nm), sprintf("pm.\\1(\"%s_free\"", nm), inner_dist)
-      free_call <- sub("\\)$", sprintf(", shape=%d)", ft$n_free), free_call)
       add(sprintf("%s_free = %s", nm, free_call))
       rhs_free <- if (ft$has_tie) sprintf("%s_free[%s]", nm, src_nm) else sprintf("%s_free", nm)
       if (length(sh$dims) == 1L) {
         fi_nm <- paste0(nm, "_free_idx")
-        ctx$extra_data[[fi_nm]] <- as.integer(ft$slot_idx - 1L)
+        ctx$extra_data[[fi_nm]] <- as.array(ft$slot_idx - 1L)
         ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"int64\")", fi_nm, fi_nm))
         add(sprintf("%s = pm.Deterministic(\"%s\", pt.set_subtensor(pt.as_tensor_variable(%s)[%s], %s))",
                     vnm, nm, fv_nm, fi_nm, rhs_free))
       } else {
         fr_nm <- paste0(nm, "_free_r")
         fc_nm <- paste0(nm, "_free_c")
-        ctx$extra_data[[fr_nm]] <- as.integer(ft$slot_r - 1L)
-        ctx$extra_data[[fc_nm]] <- as.integer(ft$slot_c - 1L)
+        ctx$extra_data[[fr_nm]] <- as.array(ft$slot_r - 1L)
+        ctx$extra_data[[fc_nm]] <- as.array(ft$slot_c - 1L)
         ctx$extra_pre <- c(ctx$extra_pre,
           sprintf("%s = data[\"%s\"].astype(\"int64\")", fr_nm, fr_nm),
           sprintf("%s = data[\"%s\"].astype(\"int64\")", fc_nm, fc_nm))

@@ -34,7 +34,8 @@ ir_plot(x, view = c("plan", "dag", "moral"), engine = c("base", "DiagrammeR", "i
 }
 \value{
 \code{ir_graph_data()} returns a list of class \code{jaba_graph_data} with \code{nodes} (a data frame with
-\code{id}, \code{label}, \code{role}, and optionally \code{shape}, \code{fill}, \code{border}), \code{edges} (a data
+\code{id}, \code{label}, \code{role}, \code{n_fixed} (the number of elements held by \code{fix()}; the label shows it too),
+and optionally \code{shape}, \code{fill}, \code{border}), \code{edges} (a data
 frame with \code{from}, \code{to}, \code{kind}, and optionally \code{label}), \code{view} and \code{title}.
 \code{ir_mermaid()} and \code{ir_dot()} return one string. \code{ir_plot()} draws and returns the graph data
 invisibly.

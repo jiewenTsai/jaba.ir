@@ -38,6 +38,11 @@ and hidden Markov models; several independent ones allowed, at most 64 joint sta
 the observation level may be normal, Bernoulli or Poisson. \code{|> fix()} and \code{|> tie()} (1D or 2D),
 \code{mixture()}, \code{wishart()}, \code{inv_wishart()}, \code{random_walk()} and \code{flat()} are translated.
 
+The elements held by \code{|> fix()} are not data for the parameters of their prior; with \code{fix(as_data = TRUE)}
+they are (\code{<name>_fixed} in the code). See \code{\link{jaba_model}()}. \code{fix()} or \code{tie()} stops together with
+\code{ordered()} or on \code{multi_normal()}, \code{dirichlet()} and the matrix distributions, and
+\code{fix(as_data = TRUE)} stops together with \code{lower} or \code{upper}.
+
 \code{|> cut()} stops with a message: Stan and PyMC sample the joint posterior and have no cut posterior. So do
 named dimensions, more than 64 joint states, and \code{markov()} mixed with another enumerated variable.
 }

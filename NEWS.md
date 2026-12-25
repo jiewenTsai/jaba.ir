@@ -18,6 +18,27 @@ New:
 - `?jaba_model` says how to register a function of your own, `options(jaba.ir.custom_funs = list(name = f))`, and which
   values `fix()` and the bounds take. The message for missing data says when any number can stand in place of `NA`.
 
+Elements held by `|> fix()` are no longer data for the parameters of their prior. This changes estimates.
+
+- In `u ~ normal(0, tau, dim = 12) |> fix(v)` with 8 fixed elements, `tau` is now estimated from the 4 free elements. The
+  log density of a fixed element is not in the joint density. `|> fix(v, as_data = TRUE)` counts the fixed values as data
+  for `tau`; use it for known values from the same population, such as the abilities of anchor persons.
+- The rule holds for every prior. A prior without unknown parameters gives the same estimates as before, and the log
+  posterior and the log marginal likelihood move by a constant.
+- `multi_normal()`: a completely fixed row has no prior, and the free elements of a partly fixed row have their marginal
+  distribution. `dirichlet()`, `wishart()`, `inv_wishart()` and `lkj_corr()` can be fixed by whole rows or as a whole.
+  `fix()` stops on `ar1()`, `random_walk()` and `markov()`, and on combinations that have no clear meaning.
+- `fix() |> tie()` had this rule already and keeps it. `as_data = TRUE` counts a fixed label once. A variable may now be
+  fixed completely with `tie()`.
+- `dsl_translate()` returns `held`: for every variable with fixed elements the values, whether they count, the unknown
+  parameters of the prior, and a line for the engines to print. In `code` a fixed element is a constant without a `~` row;
+  the fields `fix` and `map` are empty. `ir_compile()` returns the positions in `ir$held`, `ir_validate()` checks that no
+  layer estimates them, and `print()` of a model and the graphs show them.
+- `jaba_to_stan()` and `jaba_to_pymc()` follow the same rule. They also take a prior argument with one value per element
+  together with `fix()` (the sizes did not match before), a variable that is fixed completely, and in PyMC the bounds of a
+  variable with `fix()` or `tie()`, which were left out. `fix()` or `tie()` with `ordered()` was ignored and now stops, as do
+  `multi_normal()`, `dirichlet()` and the matrix distributions with `fix()`.
+
 Models that were computed wrong without a message now stop, warn, or are computed right. Other models keep their results.
 
 - A warning when a vector with one value per row is read by an index of fewer units: `curve[person]` where `curve` was

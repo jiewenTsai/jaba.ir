@@ -27,6 +27,7 @@
 \alias{ir_row_name}
 \alias{ir_row_param}
 \alias{ir_row_role}
+\alias{ir_held_parents}
 \alias{ir_stoch_parents}
 \alias{ir_summary}
 \alias{ir_topo_order}

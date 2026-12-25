@@ -24,6 +24,7 @@ j2p_parse <- function(model, data, strict = TRUE) {
   body <- model$expr
   stmts <- lapply(as.list(body)[-1], dsl_statement, strict = strict)
   for (s in stmts) {
+    j2p_check_fix(s)
     if (!is.null(s$cut)) {
       j2p_stop("`|> cut()` on `", s$name, "` is a two-step cut-posterior estimator and has no full-Bayes Stan / PyMC equivalent")
     }
@@ -111,6 +112,7 @@ j2p_py_id <- function(nm) if (nm %in% j2p_py_kw) paste0(nm, "_") else nm
 
 # ctx：sym（名稱 → shape）、target、idx_names（PyMC 裡當索引用的資料）
 j2p_expr <- function(e, ctx, index_ctx = FALSE) {
+  if (inherits(e, "j2p_code")) return(unclass(e))
   tgt <- ctx$target
   if (is.numeric(e)) {
     if (length(e) != 1L) j2p_stop("literal vectors are not supported in expressions; put them in data")
@@ -489,9 +491,44 @@ j2p_param_shape <- function(s, data, sym) {
 }
 
 # ---- 4b. 統一 fix() 與 tie() 映射規格（1D / 2D，兩者可單獨或疊用） ----
+# 規則和 dsl_translate() 一樣：固定的元素沒有先驗；fix(as_data = TRUE) 的固定值是同一個先驗的觀測值。
+# 沒有寫法的組合在這裡停
+j2p_check_fix <- function(s) {
+  if (is.null(s$fix) && is.null(s$tie)) return(invisible(NULL))
+  if (!is.null(s$fix)) dsl_check_fix_dist(s)
+  what <- if (is.null(s$fix)) "tie()" else "fix()"
+  if (!is.null(s$ordered)) j2p_stop(what, " with ordered() on `", s$name, "` is not written in Stan or PyMC yet")
+  if (!is.null(dsl_dist_table()[[s$dist]]$out)) {
+    j2p_stop(what, " on `", s$name, " ~ ", s$dist, "()` is not written in Stan or PyMC yet")
+  }
+  if (isTRUE(s$as_data) && !(is.null(s$lower) && is.null(s$upper))) {
+    j2p_stop("fix(as_data = TRUE) on `", s$name, "` with `lower` or `upper` is not written in Stan or PyMC yet")
+  }
+}
+
+# 先驗的引數只留位置 idx 的值（idx：程式裡的索引向量名稱）。純量不動；一個元素一個值的取子集；其他形狀停
+j2p_args_at <- function(s, ctx, dims, idx, has_tie) {
+  for (b in c("lower", "upper")) if (!is.null(s[[b]]) && length(j2p_expr(s[[b]], ctx)$shape$dims) > 0L) {
+    j2p_stop("fix() / tie() on `", s$name, "` needs a scalar `", b, "`")
+  }
+  for (an in names(s$args)) {
+    if (is.null(s$args[[an]])) next
+    r <- j2p_expr(s$args[[an]], ctx)
+    if (length(r$shape$dims) == 0L) next
+    if (has_tie || length(dims) != 1L || !identical(as.integer(r$shape$dims), as.integer(dims))) {
+      j2p_stop("fix() / tie() on `", s$name, "` with a prior argument (`", an, "`) that has one value per element is only written for ",
+        "fix() on a vector")
+    }
+    s$args[[an]] <- structure(list(code = sprintf("(%s)[%s]", r$code, idx), shape = list(type = "real", dims = NA_integer_)), class = "j2p_code")
+  }
+  s
+}
+
 j2p_fix_tie_spec <- function(s, sh, data) {
   nm <- s$name
   dims <- sh$dims
+  scalar <- length(dims) == 0L
+  if (scalar) dims <- 1L
   if (!(length(dims) %in% c(1L, 2L))) {
     j2p_stop("fix() / tie() on `", nm, "` only supports 1D or 2D parameters")
   }
@@ -547,24 +584,27 @@ j2p_fix_tie_spec <- function(s, sh, data) {
     free_map[pos] <- m
   }
   M <- as.integer(length(keys))
-  if (M == 0L) j2p_stop("fix() / tie() on `", nm, "` leaves zero free parameters")
-
   fill_pos <- which(!is_fixed)
   n_fill <- as.integer(length(fill_pos))
   fix_val <- ifelse(is_fixed, fix_vec, 0.0)
   if (length(dims) == 2L) dim(fix_val) <- dims
-  src_idx <- as.integer(free_map[fill_pos])
+  # as.array()：長度 1 的索引寫成 JSON 後仍是陣列
+  src_idx <- as.array(as.integer(free_map[fill_pos]))
 
   out <- list(
     n_free = M, n_fill = n_fill, fix_val = fix_val,
-    src_idx = src_idx, has_tie = !is.null(s$tie), skip_vars = skip_vars
+    src_idx = src_idx, has_tie = !is.null(s$tie), skip_vars = skip_vars, scalar = scalar, dims = dims
   )
+  if (isTRUE(s$as_data) && any(is_fixed) && !(s$dist %in% c("flat", "half_flat"))) {
+    out$held_idx <- dsl_held_once(nm, fix_vec, tie_vec)
+    out$held_val <- fix_vec[out$held_idx]
+  }
   if (length(dims) == 1L) {
-    out$slot_idx <- as.integer(fill_pos)
+    out$slot_idx <- as.array(as.integer(fill_pos))
   } else {
     rc <- arrayInd(fill_pos, dims)
-    out$slot_r <- as.integer(rc[, 1])
-    out$slot_c <- as.integer(rc[, 2])
+    out$slot_r <- as.array(as.integer(rc[, 1]))
+    out$slot_c <- as.array(as.integer(rc[, 2]))
   }
   out
 }
