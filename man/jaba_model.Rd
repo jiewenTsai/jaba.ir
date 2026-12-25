@@ -128,7 +128,8 @@ Its field \code{held} has one entry for every variable with elements held by \co
 \item{\code{values}}{the fixed values in the shape of the variable, \code{NA} for the free elements.}
 \item{\code{as_data}}{\code{TRUE} when they count as data for the parameters of the prior.}
 \item{\code{n}, \code{n_fixed}}{the number of elements, and of fixed elements.}
-\item{\code{unknown}}{the unknown parameters of the prior, also those behind a deterministic quantity. Empty when the choice
+\item{\code{unknown}}{the unknown parameters that the prior of the fixed elements reads, also those behind a deterministic
+  quantity. An element that \code{fix()} holds itself is not unknown. Empty when the choice
   changes the log posterior by a constant only.}
 \item{\code{free_var}}{the variable in \code{code} that holds the free elements: the variable itself, or \code{<name>_free} with
   \code{tie()}. Not there when everything is fixed.}

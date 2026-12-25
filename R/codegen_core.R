@@ -22,7 +22,7 @@ j2p_stop <- function(...) stop("jaba_to_stan/jaba_to_pymc: ", ..., call. = FALSE
 j2p_parse <- function(model, data, strict = TRUE) {
   if (!inherits(model, "jaba_dsl")) j2p_stop("`model` must come from jaba_model()")
   body <- model$expr
-  stmts <- lapply(as.list(body)[-1], dsl_statement, strict = strict)
+  stmts <- lapply(as.list(body)[-1], \(e) j2p_drop_bounds(dsl_statement(e, strict = strict), data))
   for (s in stmts) {
     j2p_check_fix(s)
     if (!is.null(s$cut)) {
@@ -55,6 +55,44 @@ j2p_parse <- function(model, data, strict = TRUE) {
   stmts
 }
 
+# 變數寫好以後才算的程式碼：dims 是它的形狀，vars 是原式裡的名稱
+j2p_code <- function(code, dims, vars = character()) {
+  structure(list(code = code, shape = list(type = "real", dims = dims), vars = vars), class = "j2p_code")
+}
+j2p_vars <- function(e) if (inherits(e, "j2p_code")) e$vars else all.vars(e)
+
+# 分配本來就在的界限（gamma 的 lower = 0）不是截斷，拿掉：Stan 的 gamma_lccdf() 收到負的界限會停
+j2p_drop_bounds <- function(s, data) {
+  at_most <- function(b, end) !is.null(b) && is.numeric(v <- j2p_const(b, data)) && length(v) > 0L && all(!is.na(v) & end(v))
+  if (s$kind != "stoch" || !(s$dist %in% c("lognormal", "exponential", "gamma", "beta"))) return(s)
+  if (at_most(s$lower, \(v) v <= 0)) s["lower"] <- list(NULL)
+  if (s$dist == "beta" && at_most(s$upper, \(v) v >= 1)) s["upper"] <- list(NULL)
+  s
+}
+
+# 程式自己產生的名稱都經過這裡：用過的加上數字（Stan 不收結尾是兩個底線的名稱，所以不用 dsl_new_name()）
+j2p_new_name <- function(ctx, v) {
+  out <- v
+  k <- 1L
+  while (out %in% ctx$taken) out <- paste0(v, k <- k + 1L)
+  ctx$taken <- c(ctx$taken, out)
+  out
+}
+
+# 不能再用的名稱：資料、模式的變數，和程式裡固定的
+j2p_taken <- function(stmts, data, target) {
+  v <- c(names(data), unlist(lapply(stmts, \(s) c(s$name, s$lhs_vars))))
+  if (target == "pymc") v <- c(v, vapply(v, j2p_py_id, ""), paste0(names(data), "_idx"), paste0("data_", names(data)), "pm", "np", "pt", "json", "data", "model")
+  unique(v[!is.na(v)])
+}
+
+# 同一個名稱寫了兩次的程式：Python 後面的會蓋掉前面的而沒有訊息，Stan 不能編譯。在這裡停
+j2p_stop_twice <- function(v) {
+  if (length(v) == 0L) return(invisible())
+  j2p_stop("the program needs the name `", v[1L], "` for a quantity of its own, and the model or the data has it too. ",
+    "Give your variable another name")
+}
+
 # ---- 2. 形狀 ----
 # shape = list(type = "int"/"real", dims = integer())；dims 長度 0 純量、1 向量、2 矩陣
 j2p_data_shape <- function(x) {
@@ -74,17 +112,19 @@ j2p_const <- function(e, data) {
   tryCatch(eval(e, envir = data, enclos = baseenv()), error = \(err) NULL)
 }
 
-# 參數的支撐 → 下界、上界（字串，Stan 語法）
-j2p_bounds <- function(s, data) {
+# 參數的支撐 → 下界、上界（程式碼）。ctx：使用者寫的式子要轉譯（R 的 2^3 在 Python 是別的運算）
+j2p_bounds <- function(s, ctx) {
+  code <- function(b) if (is.numeric(b)) deparse1(b) else j2p_expr(b, ctx)$code
   pos <- c("lognormal", "exponential", "gamma", "inv_gamma", "half_normal", "pc_sd", "pc_prec", "half_flat", "weibull")
   lo <- NULL; hi <- NULL
   if (s$dist %in% pos) lo <- "0"
   if (s$dist %in% c("beta", "beta_proportion")) { lo <- "0"; hi <- "1" }
-  if (s$dist == "uniform") { lo <- deparse1(s$args$lower); hi <- deparse1(s$args$upper) }
-  if (!is.null(s$lower)) lo <- deparse1(s$lower)
-  if (!is.null(s$upper)) hi <- deparse1(s$upper)
+  if (s$dist == "uniform") { lo <- code(s$args$lower); hi <- code(s$args$upper) }
+  if (!is.null(s$lower)) lo <- code(s$lower)
+  if (!is.null(s$upper)) hi <- code(s$upper)
   list(lo = lo, hi = hi)
 }
+j2p_has_bounds <- function(s) !is.null(s$lower) || !is.null(s$upper)
 
 # ---- 3. 運算式轉譯（共用骨架，target = "stan" / "pymc"） ----
 j2p_fun_stan <- c(ilogit = "inv_logit", inv_logit = "inv_logit", phi = "Phi", logit = "logit", probit = "inv_Phi", exp = "exp",
@@ -487,7 +527,8 @@ j2p_param_shape <- function(s, data, sym) {
     if (is.null(K)) j2p_stop("cannot find the dimension K of multi_normal `", s$name, "`")
     return(list(type = "real", dims = if (is.null(d)) as.integer(K) else c(d, as.integer(K))))
   }
-  list(type = "real", dims = d %||% integer())
+  # 具名的軸（dim = c(item = J, k = K)）：兩軸一樣長時靠名稱對
+  list(type = "real", dims = d %||% integer(), dnames = names(j2p_const(s$dim, data)))
 }
 
 # ---- 4b. 統一 fix() 與 tie() 映射規格（1D / 2D，兩者可單獨或疊用） ----
@@ -501,27 +542,89 @@ j2p_check_fix <- function(s) {
   if (!is.null(dsl_dist_table()[[s$dist]]$out)) {
     j2p_stop(what, " on `", s$name, " ~ ", s$dist, "()` is not written in Stan or PyMC yet")
   }
-  if (isTRUE(s$as_data) && !(is.null(s$lower) && is.null(s$upper))) {
-    j2p_stop("fix(as_data = TRUE) on `", s$name, "` with `lower` or `upper` is not written in Stan or PyMC yet")
+}
+
+# 長度 len 的引數對到矩陣參數的哪一軸（規則同 dsl_broadcast_arg()）：只有一軸一樣長就是它，兩軸一樣長時要有軸名
+j2p_axis_of <- function(e, len, sh, ctx, name) {
+  hit <- which(sh$dims == len)
+  if (length(hit) > 1L && !is.null(sh$dnames)) {
+    ax <- unique(unlist(lapply(j2p_vars(e), \(v) if (identical(as.integer(ctx$sym[[v]]$dims), as.integer(len))) ctx$sym[[v]]$dnames)))
+    hit <- which(sh$dnames %in% ax)
+  }
+  if (length(hit) != 1L) {
+    j2p_stop("a prior argument or bound of `", name, "` has ", len, " values, and it is not clear to which axis of ",
+      paste(sh$dims, collapse = " x "), " they belong")
+  }
+  hit
+}
+
+# 先驗的每個引數與界限（沒有寫的不動）經過 f
+j2p_map_args <- function(s, f) {
+  s$args <- lapply(s$args, \(e) if (is.null(e)) NULL else f(e))
+  for (b in c("lower", "upper")) if (!is.null(s[[b]])) s[[b]] <- f(s[[b]])
+  s
+}
+
+# 先驗的引數與界限只留 idx 的元素（idx：程式裡的索引向量名稱，每軸一個）。純量不動；一個元素、一列或一欄一個值的取子集
+j2p_args_at <- function(s, ctx, sh, idx, has_tie) {
+  dims <- as.integer(sh$dims)
+  j2p_map_args(s, \(e) {
+    r <- j2p_expr(e, ctx)
+    d <- as.integer(r$shape$dims)
+    if (length(d) == 0L) return(e)
+    if (has_tie) j2p_stop("tie() on `", s$name, "` needs prior arguments and bounds with one value")
+    code <- if (length(dims) == 2L && identical(d, dims)) {
+      if (ctx$target == "stan") {
+        ctx$need_gather2 <- TRUE
+        sprintf("gather2(%s, %s, %s)", r$code, idx[1L], idx[2L])
+      } else sprintf("(%s)[%s, %s]", r$code, idx[1L], idx[2L])
+    } else if (length(dims) == 2L && length(d) == 1L) {
+      sprintf("(%s)[%s]", r$code, idx[j2p_axis_of(e, d, sh, ctx, s$name)])
+    } else if (length(dims) == 1L && identical(d, dims)) {
+      sprintf("(%s)[%s]", r$code, idx)
+    } else {
+      j2p_stop("a prior argument or bound of `", s$name, "` has ", paste(d, collapse = " x "), " values, not one per element")
+    }
+    j2p_code(code, NA_integer_, j2p_vars(e))
+  })
+}
+
+# 矩陣參數（沒有 fix()）：一列或一欄一個值的引數與界限寫成整個矩陣的形狀
+j2p_matrix_args <- function(s, ctx, sh) {
+  if (length(sh$dims) != 2L) return(s)
+  j2p_map_args(s, \(e) {
+    r <- j2p_expr(e, ctx)
+    if (length(r$shape$dims) != 1L) return(e)
+    ax <- j2p_axis_of(e, r$shape$dims, sh, ctx, s$name)
+    code <- if (ctx$target == "stan") {
+      if (ax == 1L) sprintf("rep_matrix(%s, %d)", r$code, sh$dims[2L]) else sprintf("rep_matrix((%s)', %d)", r$code, sh$dims[1L])
+    } else if (ax == 1L) sprintf("(%s)[:, None]", r$code) else r$code
+    j2p_code(code, sh$dims, j2p_vars(e))
+  })
+}
+
+# ordered()：兩種語言都只寫「每列遞增」，而且沒有使用者的界限
+j2p_check_ordered <- function(s, sh, data) {
+  if (j2p_has_bounds(s)) j2p_stop("ordered() with `lower` or `upper` on `", s$name, "` is not written in Stan or PyMC yet")
+  if (length(sh$dims) == 2L && !is.null(s$ordered$axis)) {
+    ax <- j2p_const(s$ordered$axis, data)
+    if (is.character(ax)) ax <- match(ax, sh$dnames)
+    if (!isTRUE(ax == 2)) j2p_stop("ordered(axis = 1) on the matrix `", s$name, "` is not written in Stan or PyMC yet; transpose it")
   }
 }
 
-# 先驗的引數只留位置 idx 的值（idx：程式裡的索引向量名稱）。純量不動；一個元素一個值的取子集；其他形狀停
-j2p_args_at <- function(s, ctx, dims, idx, has_tie) {
-  for (b in c("lower", "upper")) if (!is.null(s[[b]]) && length(j2p_expr(s[[b]], ctx)$shape$dims) > 0L) {
-    j2p_stop("fix() / tie() on `", s$name, "` needs a scalar `", b, "`")
-  }
-  for (an in names(s$args)) {
-    if (is.null(s$args[[an]])) next
-    r <- j2p_expr(s$args[[an]], ctx)
-    if (length(r$shape$dims) == 0L) next
-    if (has_tie || length(dims) != 1L || !identical(as.integer(r$shape$dims), as.integer(dims))) {
-      j2p_stop("fix() / tie() on `", s$name, "` with a prior argument (`", an, "`) that has one value per element is only written for ",
-        "fix() on a vector")
+# 觀測敘述的 censor() 與 lower、upper 沒有寫法的地方
+j2p_check_obs <- function(stmts, summed) {
+  for (k in seq_along(stmts)) {
+    s <- stmts[[k]]
+    if (s$role != "obs") next
+    if (j2p_has_bounds(s) && !is.null(s$censor)) {
+      j2p_stop("`lower` or `upper` together with censor() on `", s$name, "` is not written in Stan or PyMC yet")
     }
-    s$args[[an]] <- structure(list(code = sprintf("(%s)[%s]", r$code, idx), shape = list(type = "real", dims = NA_integer_)), class = "j2p_code")
+    if (k %in% summed && (j2p_has_bounds(s) || !is.null(s$censor))) {
+      j2p_stop("`", s$name, "` reads an enumerated variable; `lower`, `upper` and censor() are not written there yet")
+    }
   }
-  s
 }
 
 j2p_fix_tie_spec <- function(s, sh, data) {
@@ -533,13 +636,11 @@ j2p_fix_tie_spec <- function(s, sh, data) {
     j2p_stop("fix() / tie() on `", nm, "` only supports 1D or 2D parameters")
   }
   n_el <- as.integer(prod(dims))
-  skip_vars <- character()
 
   fix_vec <- rep(NA_real_, n_el)
   if (!is.null(s$fix)) {
-    skip_vars <- union(skip_vars, all.vars(s$fix))
     fraw <- eval(s$fix, envir = data, enclos = baseenv())
-    if (!is.numeric(fraw)) j2p_stop("fix() mask for `", nm, "` must be numeric")
+    if (!is.numeric(fraw) && !all(is.na(fraw))) j2p_stop("fix() mask for `", nm, "` must be numeric")
     if (!is.null(dim(fraw)) && !identical(as.integer(dim(fraw)), dims)) {
       j2p_stop("fix() mask dims mismatch for `", nm, "`")
     }
@@ -550,7 +651,6 @@ j2p_fix_tie_spec <- function(s, sh, data) {
 
   tie_vec <- rep(NA, n_el)
   if (!is.null(s$tie)) {
-    skip_vars <- union(skip_vars, all.vars(s$tie))
     traw <- eval(s$tie, envir = data, enclos = baseenv())
     if (!is.null(dim(traw)) && !identical(as.integer(dim(traw)), dims)) {
       j2p_stop("tie() map dims mismatch for `", nm, "`")
@@ -593,18 +693,12 @@ j2p_fix_tie_spec <- function(s, sh, data) {
 
   out <- list(
     n_free = M, n_fill = n_fill, fix_val = fix_val,
-    src_idx = src_idx, has_tie = !is.null(s$tie), skip_vars = skip_vars, scalar = scalar, dims = dims
+    src_idx = src_idx, has_tie = !is.null(s$tie), scalar = scalar, dims = dims, dnames = sh$dnames,
+    free_pos = fill_pos
   )
   if (isTRUE(s$as_data) && any(is_fixed) && !(s$dist %in% c("flat", "half_flat"))) {
     out$held_idx <- dsl_held_once(nm, fix_vec, tie_vec)
     out$held_val <- fix_vec[out$held_idx]
-  }
-  if (length(dims) == 1L) {
-    out$slot_idx <- as.array(as.integer(fill_pos))
-  } else {
-    rc <- arrayInd(fill_pos, dims)
-    out$slot_r <- as.array(as.integer(rc[, 1]))
-    out$slot_c <- as.array(as.integer(rc[, 2]))
   }
   out
 }
@@ -855,7 +949,8 @@ j2p_enum_cat_info <- function(es, sym, data) {
 
 # 這條敘述的潛在變數要不要非中心化：有積分管線、常態分配、尺度引數裡有參數
 j2p_noncenter <- function(s, sym, noncentered) {
-  if (!isTRUE(noncentered) || is.null(s$method)) return(FALSE)
+  # 有界限的不行：mu + s * z 會越過界限
+  if (!isTRUE(noncentered) || is.null(s$method) || j2p_has_bounds(s)) return(FALSE)
   if (s$dist == "multi_normal") {
     if (!is.null(s$args$sd) && !is.null(s$args$corr)) return(TRUE)
     cv <- all.vars(s$args$cov %||% quote(1))

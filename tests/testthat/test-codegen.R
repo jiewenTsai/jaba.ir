@@ -139,6 +139,75 @@ test_that("the six reference models translate to Stan and PyMC", {
   expect_match(jaba_to_stan(cs$t3_grm$model, cs$t3_grm$data)$code, "ordered_logistic", fixed = TRUE)
 })
 
+# 截斷的機率含未知數時不是常數。手算的密度見 test-logjoint.R；這裡看程式有沒有寫 T[ , ]
+test_that("bounds with unknown parameters keep their normalizing constant", {
+  dat <- list(J = 4L, g = rep(1:4, 2), y = c(1, 2, 1.5, 0.3, 2, 1, 1, 0.8), lo = c(0.1, 0.2, 0.1, 0), low = 0.5)
+  tr <- \(e, f) f(eval(call("jaba_model", e)), dat)$code
+  has <- \(x, ...) for (p in c(...)) expect_match(x, p, fixed = TRUE)
+  e <- quote({
+    s ~ half_normal(1)
+    u ~ normal(0.5, s, dim = J, lower = lo)
+    y ~ normal(u[g], 1, observed = TRUE)
+  })
+  st <- tr(e, jaba_to_stan)
+  has(st, "vector<lower=lo>[J] u;", "vector[J] each_u = lo;", "for (i in 1:J) u[i] ~ normal(0.5, s) T[each_u[i], ];")
+  has(tr(e, jaba_to_pymc), "pm.Truncated(\"u\", pm.Normal.dist(mu=0.5, sigma=s), lower=data_lo, upper=None, shape=J)")
+  # 沒有未知數：常數，不寫
+  e[[3]] <- quote(u ~ normal(0.5, 1, dim = J, lower = lo))
+  expect_false(grepl(" T[", tr(e, jaba_to_stan), fixed = TRUE))
+  # 積分管線不能因為非中心化而丟掉界限
+  e[[3]] <- quote(u ~ normal(0, s, dim = J, lower = 0) |> laplace())
+  has(tr(e, jaba_to_stan), "vector<lower=0>[J] u;", "T[0.0, ]")
+  has(tr(e, jaba_to_pymc), "pm.Truncated(\"u\"")
+  # 觀測變數的截斷
+  e[[4]] <- quote(y ~ normal(u[g], s, lower = 0, upper = 9, observed = TRUE))
+  has(tr(e, jaba_to_stan), "vector[n_y] each_y = u[g];", "for (i in 1:n_y) y[i] ~ normal(each_y[i], s) T[0.0, 9.0];")
+  has(tr(e, jaba_to_pymc), "pm.Truncated(\"y\", pm.Normal.dist(mu=u[g_idx], sigma=s), lower=0, upper=9, observed=data_y)")
+  # 純量，界限是資料裡的小數（以前宣告成整數）和 R 的次方
+  e[[4]] <- quote(y ~ normal(u[g], 1, observed = TRUE))
+  e[[3]] <- quote({
+    u ~ normal(0, 1, dim = J)
+    k ~ normal(0, s, lower = low, upper = 2^3)
+  })
+  e <- as.call(c(as.list(e)[1:2], as.list(e[[3]])[-1], e[[4]]))
+  has(tr(e, jaba_to_stan), "real low;", "k ~ normal(0.0, s) T[low, 2.0 ^ 3.0];")
+  has(tr(e, jaba_to_pymc), "upper=2.0 ** 3.0)")
+  # gamma 的 lower = 0 不是截斷
+  e[[4]] <- quote(k ~ gamma(2, s, lower = 0))
+  has(tr(e, jaba_to_stan), "real<lower=0> k;", "k ~ gamma(2.0, s);")
+  # 沒有寫法的組合停
+  e[[4]] <- quote(k ~ normal(0, s, dim = 3, lower = 0) |> ordered())
+  for (f in list(jaba_to_stan, jaba_to_pymc)) expect_error(tr(e, f), "ordered() with `lower` or `upper`", fixed = TRUE)
+  e[[4]] <- quote(k ~ normal(0, s, dim = c(3, 2)) |> ordered(axis = 1))
+  for (f in list(jaba_to_stan, jaba_to_pymc)) expect_error(tr(e, f), "ordered(axis = 1)", fixed = TRUE)
+  e[[4]] <- quote(k ~ half_normal(s, dim = 3) |> ordered())
+  has(tr(e, jaba_to_stan), "positive_ordered[")
+  e[[4]] <- quote(k ~ normal(0, s))
+  e[[5]] <- quote(y ~ normal(u[g], s, lower = 0, observed = TRUE) |> censor(upper = 2))
+  for (f in list(jaba_to_stan, jaba_to_pymc)) expect_error(tr(e, f), "together with censor()", fixed = TRUE)
+  e <- quote({
+    s ~ half_normal(1)
+    p ~ dirichlet(rep(1, 2))
+    mu ~ normal(0, 1, dim = 2)
+    z ~ categorical(p, dim = J) |> enumerate()
+    y ~ normal(mu[z[g]], s, lower = 0, observed = TRUE)
+  })
+  for (f in list(jaba_to_stan, jaba_to_pymc)) expect_error(tr(e, f), "reads an enumerated variable", fixed = TRUE)
+})
+
+test_that("Stan stops for a discrete parameter", {
+  dat <- list(J = 4L, y = rnorm(4), z0 = c(1, NA, 0, NA), z1 = c(1, 0, 0, 1))
+  st <- \(rhs) jaba_to_stan(eval(substitute(jaba_model({
+    p ~ beta(1, 1)
+    z ~ R
+    y ~ normal(z, 1, observed = TRUE)
+  }), list(R = rhs))), dat)
+  expect_error(st(quote(bernoulli(p, dim = J))), "Stan has no discrete parameters: `z ~ bernoulli()`", fixed = TRUE)
+  expect_error(st(quote(bernoulli(p, dim = J) |> fix(z0))), "Stan has no discrete parameters", fixed = TRUE)
+  expect_error(st(quote(bernoulli(p, dim = J) |> fix(z1, as_data = TRUE))), "Stan has no discrete parameters", fixed = TRUE)
+  expect_match(st(quote(bernoulli(p, dim = J) |> fix(z1)))$code, "vector[J] z = z_fix_val;", fixed = TRUE)
+})
+
 # ---- jaba-golden（有原始 golden 資料時） ----
 golden_dir <- function() {
   d <- Sys.getenv("JABA_GOLDEN_DIR")
@@ -185,6 +254,20 @@ test_that("generated Stan passes stanc and generated Python parses (when availab
   py <- Sys.which("python3")
   skip_if(!nzchar(stanc) && !nzchar(py), "neither stanc nor python3 found")
   cs <- j2p_cases()
+  # fix()、界限、矩陣的每種敘述都在
+  for (count in c(FALSE, TRUE)) {
+    cs[[paste0("fix_bounds_", count)]] <- list(model = eval(substitute(jaba_model({
+      s ~ half_normal(1, dim = K)
+      k ~ half_normal(1)
+      b ~ normal(0, k, dim = I, lower = lo, upper = 3)
+      b_free ~ normal(0, k, dim = I, lower = lo) |> fix(fv, as_data = count)
+      L ~ normal(b, s, dim = c(I, K), lower = -4) |> fix(Lf, as_data = count)
+      M ~ normal(b, s, dim = c(I, K), lower = -4)
+      Q ~ normal(0, k, dim = c(I, K)) |> fix(Lf, as_data = count) |> tie(Lt)
+      y ~ normal(L[i, j] + M[i, j] + Q[i, j] + b_free[i], k, lower = 0, observed = TRUE)
+    }), list(count = count))), data = list(I = 3L, K = 2L, i = rep(1:3, 2), j = rep(1:2, each = 3), y = 1:6 / 2, lo = c(-1, 0, -2),
+      fv = c(1, NA, 0), Lf = matrix(c(1, NA, NA, 0, NA, NA), 3), Lt = matrix(c(NA, "a", "a", NA, "b", NA), 3)))
+  }
   td <- tempfile("codegen")
   dir.create(td)
   for (nm in names(cs)) {

@@ -232,11 +232,46 @@ dsl_check_fix_dist <- function(s) {
   }
 }
 
-# 先驗讀到的未知數：引數與界限裡的名稱，經過決定性的量往上找，碰到隨機的變數就停。
-# 每個元素都固定的變數是已知的，不算；自己（鏈狀的先驗）不算
+# 式子 e 裡讀到的變數，只留讀到自由元素的：v、v[i]、v[, k] 對 held 查元素。索引照資料算；算不出來就當成讀到自由元素。
+# at：只看先驗的這些列（一個元素一列時固定的位置），n 是列數
+dsl_reads_free <- function(e, held, data, at = NULL, n = 0L) {
+  if (is.name(e)) {
+    v <- as.character(e)
+    if (!v %in% names(held)) return(if (nzchar(v)) v)
+    free <- is.na(held[[v]]$values)
+    if (!is.null(at) && length(free) == n) free <- free[at]
+    return(if (any(free)) v)
+  }
+  if (!is.call(e)) return(NULL)
+  if (dsl_is_reducer(e) || identical(e[[1L]], as.name("%*%"))) at <- NULL
+  if (identical(e[[1L]], as.name("[")) && is.name(e[[2L]])) {
+    v <- as.character(e[[2L]])
+    idx <- as.list(e)[-(1:2)]
+    inner <- unlist(lapply(Filter(Negate(dsl_is_empty), idx), dsl_reads_free, held = held, data = data))
+    if (!v %in% names(held)) return(c(v, inner))
+    free <- is.na(held[[v]]$values)
+    pos <- lapply(idx, \(ix) {
+      if (dsl_is_empty(ix)) return(TRUE)
+      x <- tryCatch(eval(ix, data, baseenv()), error = \(err) NULL)
+      if (!is.numeric(x)) return(NULL)
+      if (!is.null(at) && length(x) == n) x[at] else x
+    })
+    if (any(vapply(pos, is.null, logical(1)))) return(c(v, inner))
+    rows <- unique(do.call(cbind, lapply(pos, rep_len, max(lengths(pos)))))
+    hit <- any(apply(rows, 1L, \(r) any(do.call(`[`, c(list(free), Map(\(p, i) if (isTRUE(p)) TRUE else i, pos, r))), na.rm = TRUE)))
+    return(c(if (hit) v, inner))
+  }
+  unlist(lapply(as.list(e)[-1L], \(x) if (!dsl_is_empty(x)) dsl_reads_free(x, held, data, at, n)))
+}
+
+# 固定元素的先驗讀到的未知數：引數與界限裡的名稱，經過決定性的量往上找，碰到隨機的變數就停。
+# 只讀到其他變數固定的元素（s[1]，而 s[1] 是 fix() 給的）時沒有讀到未知數；自己（鏈狀的先驗）不算
 dsl_prior_unknowns <- function(s, stmts, held, data) {
   by_name <- stats::setNames(stmts, vapply(stmts, `[[`, "", "name"))
-  todo <- unique(unlist(lapply(c(s$args, list(s$lower, s$upper)), all.vars)))
+  vals <- held[[s$name]]$values
+  by_element <- is.null(dsl_dist_table()[[s$dist]]$out) && length(dim(vals)) < 2L && length(vals) > 1L
+  at <- if (by_element) which(!is.na(vals))
+  todo <- unique(unlist(lapply(c(s$args, list(s$lower, s$upper)), dsl_reads_free, held = held, data = data, at = at, n = length(vals))))
   seen <- character()
   out <- character()
   while (length(todo) > 0L) {
@@ -247,8 +282,8 @@ dsl_prior_unknowns <- function(s, stmts, held, data) {
     p <- by_name[[v]]
     if (is.null(p)) next
     if (p$kind == "determ") {
-      todo <- c(todo, all.vars(p$value))
-    } else if (v != s$name && (is.null(data[[v]]) || anyNA(data[[v]])) && !(v %in% names(held) && !anyNA(held[[v]]$values))) {
+      todo <- c(todo, dsl_reads_free(p$value, held, data))
+    } else if (v != s$name && (is.null(data[[v]]) || anyNA(data[[v]]))) {
       out <- c(out, v)
     }
   }

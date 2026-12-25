@@ -68,7 +68,7 @@ ir_graph_data <- function(x, view = c("plan", "dag", "moral"), show_determ = TRU
     is_det <- all(types == "determ")
     if (is_det && !isTRUE(show_determ)) next
     dists <- unique(vapply(decls[ks], \(d) d$dist %||% "", character(1)))
-    dists <- dists[nzchar(dists)]
+    dists <- dists[!is.na(dists) & nzchar(dists)]
     dims <- gp$var_dims[[v]]
     dim_txt <- if (length(dims) == 0L || (length(dims) == 1L && dims == 1L)) "1" else paste(dims, collapse = "x")
     is_obs <- v %in% gp$data_vars && !is_det

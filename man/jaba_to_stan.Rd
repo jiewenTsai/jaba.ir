@@ -40,8 +40,16 @@ the observation level may be normal, Bernoulli or Poisson. \code{|> fix()} and \
 
 The elements held by \code{|> fix()} are not data for the parameters of their prior; with \code{fix(as_data = TRUE)}
 they are (\code{<name>_fixed} in the code). See \code{\link{jaba_model}()}. \code{fix()} or \code{tie()} stops together with
-\code{ordered()} or on \code{multi_normal()}, \code{dirichlet()} and the matrix distributions, and
-\code{fix(as_data = TRUE)} stops together with \code{lower} or \code{upper}.
+\code{ordered()} or on \code{multi_normal()}, \code{dirichlet()} and the matrix distributions.
+
+\code{lower} and \code{upper} truncate the distribution, for parameters and for observed variables. When the probability of
+the interval depends on a parameter, Stan gets it as \code{T[lower, upper]}, one element at a time, and PyMC as
+\code{pm.Truncated()}. Bounds together with \code{ordered()} or \code{censor()}, and on an observed variable that reads an
+enumerated one, stop. Stan has no discrete parameters, so there a discrete variable that is not summed out stops.
+
+The programs have quantities of their own, such as \code{u_free}, \code{u_fixed} or \code{z_u} for a variable \code{u}. When
+the model or the data has that name, the program uses another one (\code{u_free2}), or the function stops and asks you to
+rename the variable.
 
 \code{|> cut()} stops with a message: Stan and PyMC sample the joint posterior and have no cut posterior. So do
 named dimensions, more than 64 joint states, and \code{markov()} mixed with another enumerated variable.
