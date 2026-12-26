@@ -28,6 +28,7 @@ ir_validate <- function(ir, layer = TRUE) {
     ir_check_graph(ir)
     ir_check_cycles(ir)
     ir_check_layer_rows(ir)
+    ir_check_held(ir)
   }
   invisible(TRUE)
 }

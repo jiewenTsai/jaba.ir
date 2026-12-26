@@ -268,3 +268,14 @@ ir_check_layer_rows <- function(ir) {
   }
   invisible(TRUE)
 }
+
+# 分層裡要估計的變數：要估計的元素不能是 fix() 固定的元素（它們沒有先驗，也不該動）
+ir_check_held <- function(ir) {
+  idx <- ir$layer$idx
+  for (v in intersect(names(ir$held), names(idx))) {
+    if (length(intersect(idx[[v]], ir$held[[v]])) > 0L) {
+      stop(sprintf("jaba.ir: the IR is damaged: the layers estimate elements of `%s` that fix() holds", v), call. = FALSE)
+    }
+  }
+  invisible(TRUE)
+}

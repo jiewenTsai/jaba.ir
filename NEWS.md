@@ -1,4 +1,4 @@
-# jaba.ir 0.6.0 (development)
+# jaba.ir 0.7.0
 
 New:
 
@@ -8,18 +8,48 @@ New:
   gives the curve with its band. `by =` makes one curve per group. splines is a new import.
 - `lower =` and `upper =` of a parameter with two or three dimensions take one number, an array with one value for every
   element, or a vector as long as one axis. Other sizes stop, and the message says what is allowed.
-- `|> variational()` is another name for `|> vi()`; both are stored as the rule `"vi"`.
-- `jaba_model()` objects have a `print()` method: the number of statements and the code, in place of the raw list.
-- Drawing: `ir_graph_data()`, `ir_mermaid()`, `ir_dot()` and `ir_plot()` turn a compiled model into a node and an
-  edge table and write them as Mermaid text, Graphviz DOT text or a base R plot. Views: `"dag"`, `"moral"` (the DAG
-  plus the edges between unknown variables that meet in one declaration) and `"plan"` (the DAG labelled and coloured
-  by how each variable is handled). The base plot orders the nodes of a layer to reduce crossings. Another package
-  can pass graph data of its own, with its own roles, colours, shapes and edge labels; jaba and jaba.code do.
+- `jaba_to_stan()` takes prior arguments with one value per row or column of a matrix (`L ~ normal(0, s, dim = c(I, K))`, `s` of
+  length `K`), and stops with a message for a discrete parameter, which Stan does not have.
 - `?jaba_model` says how to register a function of your own, `options(jaba.ir.custom_funs = list(name = f))`, and which
   values `fix()` and the bounds take. The message for missing data says when any number can stand in place of `NA`.
 
+Elements held by `|> fix()` are no longer data for the parameters of their prior. This changes estimates.
+
+- In `u ~ normal(0, tau, dim = 12) |> fix(v)` with 8 fixed elements, `tau` is now estimated from the 4 free elements. The
+  log density of a fixed element is not in the joint density. `|> fix(v, as_data = TRUE)` counts the fixed values as data
+  for `tau`; use it for known values from the same population, such as the abilities of anchor persons.
+- The rule holds for every prior. A prior without unknown parameters gives the same estimates as before, and the log
+  posterior and the log marginal likelihood move by a constant.
+- `multi_normal()`: a completely fixed row has no prior, and the free elements of a partly fixed row have their marginal
+  distribution. `dirichlet()`, `wishart()`, `inv_wishart()` and `lkj_corr()` can be fixed by whole rows or as a whole.
+  `fix()` stops on `ar1()`, `random_walk()` and `markov()`, and on combinations that have no clear meaning.
+- `fix() |> tie()` had this rule already and keeps it. `as_data = TRUE` counts a fixed label once. A variable may now be
+  fixed completely with `tie()`.
+- `dsl_translate()` returns `held`: for every variable with fixed elements the values, whether they count, the unknown
+  parameters of the prior, and a line for the engines to print. In `code` a fixed element is a constant without a `~` row;
+  the fields `fix` and `map` are empty. `ir_compile()` returns the positions in `ir$held`, `ir_validate()` checks that no
+  layer estimates them, and `print()` of a model and the graphs show them.
+- `jaba_to_stan()` and `jaba_to_pymc()` follow the same rule. They also take a prior argument or a bound with one value per
+  element, row or column together with `fix()` (the sizes did not match before), a variable that is fixed completely, and in
+  PyMC the bounds of a variable with `fix()` or `tie()`, which were left out. `fix()` or `tie()` with `ordered()` was ignored
+  and now stops, as do `multi_normal()`, `dirichlet()` and the matrix distributions with `fix()`.
+
 Models that were computed wrong without a message now stop, warn, or are computed right. Other models keep their results.
 
+- `multi_normal(sd =, corr =)` with `mean()` or `sum()` of a vector in `sd`, such as `sd = exp(m - mean(m))`, took one element
+  of the vector for the mean or the sum. It is now over the whole vector. The estimates of such models change.
+- `jaba_to_stan()` left out the normalizing constant of a prior with `lower` or `upper` when it depends on a parameter:
+  `u ~ normal(0, s, lower = 0)` with unknown `s` gave a wrong posterior of `s`. It is now written, as `T[lower, upper]`.
+  `jaba_to_pymc()` had it.
+- `jaba_to_stan()` and `jaba_to_pymc()` left out `lower` and `upper` of an observed variable, and those of a latent variable that
+  they wrote in non-centered form (`u ~ normal(0, s, lower = 0) |> laplace()`). Both are now written.
+- In the same two functions, `ordered()` with `lower` or `upper` lost the bounds or the order, and `ordered(axis = 1)` on a matrix
+  ordered the other axis; both stop now. `half_normal() |> ordered()` allowed negative values in Stan. A bound such as `2^3` was
+  copied into Python, where `^` is another operation. A bound given as a data value with decimals was cut to a whole number
+  in the Stan data.
+- `jaba_to_pymc()` with data that have the name of a quantity the program makes itself (`u_fixed`, `u_fix_val`, ...) replaced your
+  data. Such quantities now get a free name, or the function stops.
+- `jaba_to_pymc()` with an argument that has one value per row of a square matrix with named axes used it per column.
 - A warning when a vector with one value per row is read by an index of fewer units: `curve[person]` where `curve` was
   made from one age per row, not one per person. The index is not out of range, so the model used to fit a wrong curve
   without a message.
@@ -65,26 +95,35 @@ For packages that use jaba.ir:
 - New `ir_logjoint(ir, values, by = c("total", "row"))`: the joint log density, evaluated row by row with its own
   density table. It is slow and strict, and meant as the reference when you test an engine.
 - `ir_compile()` checks the finished graph. `ir_validate(ir, layer = FALSE)` does this for an IR without layers.
-- `dsl_translate()` returns `labels`: for each variable, the labels of each axis, taken from the levels of the
-  factor that indexes it or from `coords`. Backends use them to name parameter elements (`a[q01]` instead of
-  `a[1]`). An axis indexed by two factors with different levels has no labels.
 - The elimination tree of the graph plan has the new kind `"connected"`: some rows join the units (pairwise
   comparisons, time series, crossed effects). Such models were labelled `"independent_1d"`, `"nested_tree"` or
   `"product"`. `"nested_tree"` now also looks at the likelihood, not only at the priors.
-- `ir_graph_plan()` also returns `cse`, a table of shared subexpressions (`ir_cse()`), and its elimination tree
-  recognises `bifactor_multi` and `nested_tree` (`ir_detect_bifactor_multi()`, `ir_detect_nested_tree()`). These are
-  detections: the backends use `bifactor_multi`; nothing evaluates the shared subexpressions once yet.
 - A graph plan has a `print()` method. It lists what the engines use apart from what is only detected.
+- `ir_cse()` no longer counts equal text on different loops as one expression, and long expressions no longer stop
+  the fit.
+
+# jaba.ir 0.6.0
+
+- `jaba_model()` objects have a `print()` method: the number of statements and the code, in place of the raw list.
+- `%||%` is no longer exported (it is in base R since 4.4.0, which the package requires).
+- `dsl_translate()` returns `labels`: for each variable, the labels of each axis, taken from the levels of the
+  factor that indexes it or from `coords`. Backends use them to name parameter elements (`a[q01]` instead of
+  `a[1]`). An axis indexed by two factors with different levels has no labels.
+- jaba.ir looks for the density and function tables of the RTMB engine in the namespace `jaba.rtmb`.
+- Drawing: `ir_graph_data()`, `ir_mermaid()`, `ir_dot()` and `ir_plot()` turn a compiled model into a node and an
+  edge table and write them as Mermaid text, Graphviz DOT text or a base R plot. Views: `"dag"`, `"moral"` (the DAG
+  plus the edges between unknown variables that meet in one declaration) and `"plan"` (the DAG labelled and coloured
+  by how each variable is handled). The base plot orders the nodes of a layer to reduce crossings. Another package
+  can pass graph data of its own, with its own roles, colours, shapes and edge labels; jaba and jaba.code do.
 - The graph plan no longer carries the IR. It keeps the declaration order and the dimensions of the variables
   (`decl_order`, `var_dims`), which is all the drawing reads. Carrying the IR kept the whole of it alive in every
   compiled model: a jaba model with 600 000 response rows went from 19 MB to 115 MB.
-- `ir_cse()` no longer counts equal text on different loops as one expression, and long expressions no longer stop
-  the fit.
+- `|> variational()` is another name for `|> vi()`; both are stored as the rule `"vi"`.
+- `ir_graph_plan()` also returns `cse`, a table of shared subexpressions (`ir_cse()`), and its elimination tree
+  recognises `bifactor_multi` and `nested_tree` (`ir_detect_bifactor_multi()`, `ir_detect_nested_tree()`). These are
+  detections: the backends use `bifactor_multi`; nothing evaluates the shared subexpressions once yet.
 - The error for a latent variable that is in no layer has the class `jaba_no_layer` and lists the variables in
   `vars`, so that a backend can say it in the words of the model language.
-- `%||%` is no longer exported (it is in base R since 4.4.0, which the package requires).
-- Two packages that use jaba.ir are renamed: the RTMB engine jaba is now jaba.rtmb, and jaba.cond is now jaba.
-  jaba.ir looks for the density and function tables of the RTMB engine in the namespace `jaba.rtmb`.
 
 # jaba.ir 0.5.1
 

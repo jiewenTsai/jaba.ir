@@ -41,6 +41,8 @@ ir_compile <- function(code, data = list(), inits = list()) {
   ir_check_cycles(ir)
   ir_check_defined(ir, inits)
   ir_check_graph(ir)
+  ir <- ir_fill_held(ir)
+  ir$held <- ir_find_held(ir)
   ir
 }
 
@@ -543,6 +545,48 @@ ir_set_values <- function(ir, values, data) {
     row_obs[d[unobserved]] <- FALSE
   }
   ir$row_obs <- row_obs
+  ir
+}
+
+# 有些元素是常數、有些有先驗的變數（fix() 固定的元素、mi[1] <- 0）：常數的值先放進 $values，
+# 引擎直接讀值時（不經過決定性的列）也拿得到
+ir_held_rows <- function(ir) {
+  rows <- unlist(lapply(ir$def, \(d) {
+    d <- unique(d[!is.na(d)])
+    if (any(ir$row_stoch[d])) d[!ir$row_stoch[d]]
+  }), use.names = FALSE)
+  rows <- as.integer(rows)
+  setdiff(rows, ir$edges$to[ir$edges$to %in% rows])
+}
+
+# fix() 固定的元素：清單，每個變數一筆元素位置。dsl_translate() 把它們寫成 x[...] <- x_fix_val[...]，
+# 引擎把程式碼和常數交給 ir_compile() 時只有這個名字留著
+ir_find_held <- function(ir) {
+  out <- list()
+  for (k in seq_along(ir$decls)) {
+    d <- ir$decls[[k]]
+    if (!identical(d$type, "determ")) next
+    src <- if (is.call(d$rhs) && identical(d$rhs[[1L]], as.name("["))) d$rhs[[2L]] else d$rhs
+    if (!is.name(src) || sub("_+$", "", as.character(src)) != paste0(sub("_+$", "", d$target), "_fix_val")) next
+    if (is.null(ir$inputs[[as.character(src)]])) next
+    out[[d$target]] <- sort(c(out[[d$target]], which(ir$def[[d$target]] %in% (ir$gid0[k] + seq_len(d$n_rows)))))
+  }
+  out
+}
+
+ir_fill_held <- function(ir) {
+  rows <- ir_held_rows(ir)
+  for (k in unique(ir$row_decl[rows])) {
+    d <- ir$decls[[k]]
+    r <- rows[ir$row_decl[rows] == k]
+    env <- list2env(ir$inputs, parent = ir_fun_env())
+    for (g in r) {
+      index <- as.list(as.data.frame(d$grid[g - ir$gid0[k], , drop = FALSE]))
+      val <- tryCatch(as.numeric(eval(d$rhs, index, env)), error = function(err) NA_real_)
+      el <- which(ir$def[[d$target]] == g)
+      if (length(val) == length(el) && !anyNA(val)) ir$values[[d$target]][el] <- val
+    }
+  }
   ir
 }
 

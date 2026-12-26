@@ -705,6 +705,7 @@ ir_graph_plan <- function(ir, rules = list(), fix = list(), ordered = list(), pr
     # 畫圖用的小表（宣告順序、每個變數的維度）。不夾帶整份 IR：jaba 會把 IR 瘦身，夾帶會讓瘦身失效
     decl_order = ir$order,
     var_dims = lapply(ir$vars, `[[`, "dims"),
+    n_held = lengths(ir$held),
     est_vars = est_vars,
     data_vars = data_vars,
     rules = norm_rules,

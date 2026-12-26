@@ -88,6 +88,22 @@ ir_trunc_zero_inf <- function(ir, d, est_vars = character()) {
   lo_ok && hi_ok
 }
 
+# 列 rows 的分配（經過決定性的列）讀到哪些 fix() 固定的變數
+ir_held_parents <- function(ir, rows) {
+  if (length(ir$held) == 0L) return(character())
+  parent <- ir_adjacency(ir, "up")
+  held_rows <- lapply(names(ir$held), \(v) unique(ir$def[[v]][ir$held[[v]]]))
+  seen <- logical(ir_n_rows(ir))
+  frontier <- unique(rows)
+  while (length(frontier) > 0L) {
+    ups <- unique(unlist(parent[frontier], use.names = FALSE))
+    ups <- ups[!seen[ups]]
+    seen[ups] <- TRUE
+    frontier <- ups[!ir$row_stoch[ups]]
+  }
+  names(ir$held)[vapply(held_rows, \(r) any(seen[r]), logical(1))]
+}
+
 # 自動分層（修正 dcatlogit 離散識別、常數截斷界求值、以及 bifactor 星狀樹先於 unit_dim <= 2 判定）
 ir_auto_layers <- function(ir, data_names = names(ir$inputs), latent = character(), bayes = FALSE,
                            sr_points = 10, assigned = character()) {
@@ -110,6 +126,9 @@ ir_auto_layers <- function(ir, data_names = names(ir$inputs), latent = character
       why[[v]] <- "its missing values are integrated out"
     } else if (length(other_vars) > 0L) {
       why[[v]] <- sprintf("its distribution depends on unknown %s", paste(other_vars, collapse = ", "))
+    } else if (length(held_vars <- ir_held_parents(ir, rows)) > 0L) {
+      # 固定住一個未知數不換掉估計法：normal(0, tau) 的 tau 由 fix() 給值時，和估計 tau 時一樣積分掉
+      why[[v]] <- sprintf("its distribution depends on %s, which fix() holds", paste(held_vars, collapse = ", "))
     } else if (length(par_vars) > 0L) {
       why[[v]] <- "each element depends on another element of it (a chain)"
     } else if (length(dists) > 0L && all(dists %in% ir_discrete_dists)) {

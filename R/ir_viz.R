@@ -33,7 +33,9 @@ ir_extract_ir_plan <- function(x) {
 #'   `"dag"` (raw stochastic/deterministic/observed dependency DAG), or
 #'   `"moral"` (adds dashed moral-graph edges between co-occurring parents).
 #' @param show_determ Include deterministic intermediate nodes (default `TRUE`).
-#' @return A list with `nodes`, `edges`, `view`, `elim_tree`, and `cse_count`.
+#' @return A list with `nodes`, `edges`, `view`, `elim_tree`, and `cse_count`. `nodes$n_fixed` is the number of elements
+#'   held by `fix()`; the label says so too. The copy of the fixed values that counts as data (`fix(as_data = TRUE)`) is an
+#'   observed node of its own, `<name>_fixed`.
 #' @export
 ir_graph_data <- function(x, view = c("plan", "dag", "moral"), show_determ = TRUE) {
   view <- match.arg(view)
@@ -66,7 +68,7 @@ ir_graph_data <- function(x, view = c("plan", "dag", "moral"), show_determ = TRU
     is_det <- all(types == "determ")
     if (is_det && !isTRUE(show_determ)) next
     dists <- unique(vapply(decls[ks], \(d) d$dist %||% "", character(1)))
-    dists <- dists[nzchar(dists)]
+    dists <- dists[!is.na(dists) & nzchar(dists)]
     dims <- gp$var_dims[[v]]
     dim_txt <- if (length(dims) == 0L || (length(dims) == 1L && dims == 1L)) "1" else paste(dims, collapse = "x")
     is_obs <- v %in% gp$data_vars && !is_det
@@ -89,13 +91,17 @@ ir_graph_data <- function(x, view = c("plan", "dag", "moral"), show_determ = TRU
     } else {
       "stoch"
     }
+    # fix() 的元素：全部固定的變數標 fixed，部分固定的標個數
+    n_held <- if (v %in% names(gp$n_held)) gp$n_held[[v]] else 0L
+    n_all <- prod(c(1L, dims))
     lbl <- if (is_det) {
-      sprintf("%s [%s]\ndeterm", v, dim_txt)
+      sprintf("%s [%s]\n%s", v, dim_txt, if (n_held > 0L && n_held == n_all) "fixed" else "determ")
     } else if (length(dists) > 0L) {
       sprintf("%s [%s]\n%s", v, dim_txt, paste(dists, collapse = "/"))
     } else {
       sprintf("%s [%s]", v, dim_txt)
     }
+    if (n_held > 0L && n_held < n_all) lbl <- sprintf("%s, %d of %d fixed", lbl, n_held, n_all)
     if (view != "dag" && role %in% c("quadrature", "laplace", "psi_cvi", "variational", "enumerate", "outer")) {
       badge <- switch(role,
         quadrature = "quad",
@@ -109,12 +115,12 @@ ir_graph_data <- function(x, view = c("plan", "dag", "moral"), show_determ = TRU
     }
     node_rows[[length(node_rows) + 1L]] <- data.frame(
       id = v, label = lbl, role = role, dim = dim_txt,
-      dist = paste(dists, collapse = "/"),
+      dist = paste(dists, collapse = "/"), n_fixed = n_held,
       stringsAsFactors = FALSE
     )
   }
   nodes <- if (length(node_rows) > 0L) do.call(rbind, node_rows) else {
-    data.frame(id = character(), label = character(), role = character(), dim = character(), dist = character(),
+    data.frame(id = character(), label = character(), role = character(), dim = character(), dist = character(), n_fixed = integer(),
       stringsAsFactors = FALSE)
   }
   keep_ids <- nodes$id

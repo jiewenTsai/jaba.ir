@@ -7,24 +7,28 @@ j2p_pos_lam <- function(s, data) {
 }
 
 # 長度 → Stan 裡的尺寸名稱（優先用資料裡同值、而且出現在 dim = 的整數純量）
-j2p_size_namer <- function(data, stmts) {
+j2p_size_namer <- function(data, stmts, ctx) {
   dim_syms <- unique(unlist(lapply(stmts, \(s) if (!is.null(s$dim)) all.vars(s$dim))))
   scal <- names(data)[vapply(data, \(x) length(x) == 1L && is.numeric(x) && x == round(x), logical(1))]
   scal <- c(intersect(dim_syms, scal), setdiff(scal, dim_syms))
   extra <- list()
+  from_data <- character()
   env <- environment()
   list(
     get = function(L, hint) {
       hit <- scal[vapply(scal, \(nm) data[[nm]] == L, logical(1))]
-      if (length(hit)) return(hit[1])
+      if (length(hit)) {
+        env$from_data <- union(env$from_data, hit[1])
+        return(hit[1])
+      }
       old <- names(env$extra)[vapply(env$extra, \(v) v == L, logical(1))]
       if (length(old)) return(old[1])
-      nm <- paste0("n_", hint)
-      while (nm %in% names(data) || nm %in% names(env$extra)) nm <- paste0(nm, "_")
+      nm <- j2p_new_name(ctx, paste0("n_", hint))
       env$extra[[nm]] <- as.integer(L)
       nm
     },
-    extra = function() env$extra
+    extra = function() env$extra,
+    from_data = function() env$from_data
   )
 }
 
@@ -39,17 +43,19 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
   stmts <- j2p_parse(model, data, strict = strict)
   ctx <- new.env()
   ctx$target <- "stan"; ctx$sym <- j2p_symbols(stmts, data); ctx$data <- data
+  ctx$taken <- j2p_taken(stmts, data, "stan")
   ctx$stan_int <- character(); ctx$stan_real <- character()
   ctx$need_gather2 <- FALSE; ctx$need_pcm <- FALSE; ctx$need_tppcm <- FALSE
   ctx$need_ald <- FALSE; ctx$need_shash <- FALSE
   ctx$need_pow_prod <- FALSE; ctx$need_pow_prod_mat <- FALSE
   ctx$enum_c_name <- NULL
-  ctx$extra_data <- list(); ctx$extra_decls <- character(); ctx$skip_data <- character()
+  ctx$extra_data <- list(); ctx$extra_decls <- character()
   ei <- j2p_enum_info(stmts)
   defer_idx <- if (is.null(ei)) integer() else c(ei$enum_idx, ei$det_idx, ei$obs_idx)
-  sizer <- j2p_size_namer(data, stmts)
+  j2p_check_obs(stmts, ei$obs_idx)
+  sizer <- j2p_size_namer(data, stmts, ctx)
   B <- list(par = character(), tpar = character(), model = character(), gq = character(), tdata = character())
-  add <- function(block, ...) B[[block]] <<- c(B[[block]], paste0(...))
+  add <- function(block, ...) if (length(..1) > 0L) B[[block]] <<- c(B[[block]], paste0(...))
   E <- function(e) j2p_expr(e, ctx)
   bnd <- function(b) {
     x <- c(if (!is.null(b$lo)) paste0("lower=", b$lo), if (!is.null(b$hi)) paste0("upper=", b$hi))
@@ -60,7 +66,9 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
     if (length(shape$dims) == 1L) return(sprintf("vector%s[%s]", b, dimc[1]))
     sprintf("matrix%s[%s, %s]", b, dimc[1], dimc[2])
   }
-  uses_param <- function(e) any(vapply(all.vars(e), \(v) !is.null(ctx$sym[[v]]) && !isTRUE(ctx$sym[[v]]$is_data), logical(1)))
+  new_name <- function(v) j2p_new_name(ctx, v)
+  loop_i <- new_name("i"); loop_k <- new_name("k")
+  uses_param <- function(e) any(vapply(j2p_vars(e), \(v) !is.null(ctx$sym[[v]]) && !isTRUE(ctx$sym[[v]]$is_data), logical(1)))
   obs_lengths <- integer()
 
   stan_dist <- function(s) {
@@ -95,6 +103,34 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
       half_flat = NULL,
       flat = NULL,
       j2p_stop("Stan: distribution `", s$dist, "()` is not mapped yet"))
+  }
+  # target ~ dist(...) 的敘述。n：target 的長度（程式碼），純量是 NULL；flat：target 是矩陣。
+  # lower、upper 是截斷：機率 P(lower < x < upper) 含未知數時不是常數，要寫 T[lower, upper]。Stan 只收一個元素的截斷，所以寫成迴圈
+  stan_prior <- function(s, target, n = NULL, flat = FALSE) {
+    if (flat) {
+      target <- sprintf("to_vector(%s)", target)
+      s <- j2p_map_args(s, \(e) {
+        x <- E(e)
+        if (length(x$shape$dims) == 2L) j2p_code(sprintf("to_vector(%s)", x$code), prod(x$shape$dims), j2p_vars(e)) else e
+      })
+    }
+    d <- stan_dist(s)
+    if (is.null(d)) return(character())
+    if (!j2p_has_bounds(s) || !any(vapply(c(s$args, list(s$lower, s$upper)), uses_param, logical(1)))) {
+      return(sprintf("%s ~ %s;", target, d))
+    }
+    decls <- character()
+    s <- j2p_map_args(s, \(e) {
+      x <- E(e)
+      if (length(x$shape$dims) == 0L) return(e)
+      v <- new_name(paste0("each_", s$name))
+      decls <<- c(decls, sprintf("  vector[%s] %s = %s;", n, v, x$code))
+      j2p_code(sprintf("%s[%s]", v, loop_i), integer(), j2p_vars(e))
+    })
+    limit <- function(b) if (is.null(b)) "" else E(b)$code
+    tail <- sprintf("%s T[%s, %s];", stan_dist(s), limit(s$lower), limit(s$upper))
+    if (is.null(n)) return(sprintf("%s ~ %s", target, tail))
+    c("{", decls, sprintf("  for (%s in 1:%s) %s[%s] ~ %s", loop_i, n, target, loop_i, tail), "}")
   }
 
   for (k_st in seq_along(stmts)) {
@@ -424,19 +460,19 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
         add("model", sprintf("  for (i in 1:%s) %s[i] ~ %s(%s, %s);", N_nm, nm, s$dist, eta_el, cp_el))
         add("model", "}")
       } else {
-        add("model", sprintf("%s ~ %s;", nm, stan_dist(s)))
+        add("model", stan_prior(s, nm, N_nm))
       }
       next
     }
     # ---- 參數 ----
     sh <- j2p_param_shape(s, data, ctx$sym)
-    b <- j2p_bounds(s, data)
     if (s$dist == "lkj_corr") {
       K <- j2p_dim_code(s, data, sizer, nm)
-      add("par", sprintf("cholesky_factor_corr[%s] L_%s;", K, nm))
-      add("model", sprintf("L_%s ~ lkj_corr_cholesky(%s);", nm, E(s$args$eta)$code))
-      add("tpar", sprintf("corr_matrix[%s] %s = multiply_lower_tri_self_transpose(L_%s);", K, nm, nm))
-      ctx$sym[[nm]] <- c(sh, list(chol = paste0("L_", nm)))
+      L_nm <- new_name(paste0("L_", nm))
+      add("par", sprintf("cholesky_factor_corr[%s] %s;", K, L_nm))
+      add("model", sprintf("%s ~ lkj_corr_cholesky(%s);", L_nm, E(s$args$eta)$code))
+      add("tpar", sprintf("corr_matrix[%s] %s = multiply_lower_tri_self_transpose(%s);", K, nm, L_nm))
+      ctx$sym[[nm]] <- c(sh, list(chol = L_nm))
       next
     }
     if (s$dist %in% c("inv_wishart", "wishart")) {
@@ -510,9 +546,10 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
       Nc <- if (is.name(s$dim)) as.character(s$dim) else sizer$get(sh$dims[1], paste0(nm, "1"))
       Kc <- sizer$get(sh$dims[2], paste0(nm, "2"))
       if (j2p_noncenter(s, ctx$sym, noncentered)) {
-        add("par", sprintf("matrix[%s, %s] z_%s;", Nc, Kc, nm))
-        add("tpar", sprintf("matrix[%s, %s] %s = rep_matrix(%s', %s) + z_%s * (%s)';", Nc, Kc, nm, mu, Nc, nm, chol))
-        add("model", sprintf("to_vector(z_%s) ~ std_normal();", nm))
+        z_nm <- new_name(paste0("z_", nm))
+        add("par", sprintf("matrix[%s, %s] %s;", Nc, Kc, z_nm))
+        add("tpar", sprintf("matrix[%s, %s] %s = rep_matrix(%s', %s) + %s * (%s)';", Nc, Kc, nm, mu, Nc, z_nm, chol))
+        add("model", sprintf("to_vector(%s) ~ std_normal();", z_nm))
       } else {
         add("par", sprintf("matrix[%s, %s] %s;", Nc, Kc, nm))
         add("model", sprintf("for (n in 1:%s) %s[n] ~ multi_normal_cholesky(%s, %s);", Nc, nm, mu, chol))
@@ -520,78 +557,94 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
       ctx$sym[[nm]] <- sh; next
     }
     dimc <- if (length(sh$dims)) j2p_dim_code(s, data, sizer, nm) else character()
+    discrete <- s$dist %in% c("bernoulli", "binomial", "poisson", "negative_binomial", "zero_inflated_poisson", "categorical",
+      "ordered_logistic", "ordered_probit")
+    ft <- if (!is.null(s$fix) || !is.null(s$tie)) j2p_fix_tie_spec(s, sh, data)
+    if (discrete && (is.null(ft) || ft$n_free > 0L || !is.null(ft$held_idx))) {
+      j2p_stop("Stan has no discrete parameters: `", nm, " ~ ", s$dist, "()`. Sum it out with |> enumerate() (categorical, Bernoulli), ",
+        "or, when all its values are known, give them in `data`")
+    }
     if (!is.null(s$ordered)) {
+      j2p_check_ordered(s, sh, data)
+      # 分配本身只在正數上（half_normal、gamma）時，遞增的向量也只能是正的
+      b <- j2p_bounds(s, ctx)
+      if (!is.null(b$hi)) j2p_stop("Stan: ordered() on `", nm, " ~ ", s$dist, "()` is not written, because its values have an upper limit")
+      ord <- if (is.null(b$lo)) "ordered" else "positive_ordered"
       if (length(sh$dims) == 1L) {
-        add("par", sprintf("ordered[%s] %s;", dimc[1], nm))
+        add("par", sprintf("%s[%s] %s;", ord, dimc[1], nm))
         add("model", sprintf("%s ~ %s;", nm, stan_dist(s)))
       } else if (length(sh$dims) == 2L) {
-        add("par", sprintf("array[%s] ordered[%s] %s;", dimc[1], dimc[2], nm))
+        add("par", sprintf("array[%s] %s[%s] %s;", dimc[1], ord, dimc[2], nm))
         add("model", sprintf("for (r in 1:%s) %s[r] ~ %s;", dimc[1], nm, stan_dist(s)))
         sh$rows_array <- TRUE
       } else j2p_stop("ordered() on `", nm, "` needs 1 or 2 dims")
       ctx$sym[[nm]] <- sh; next
     }
-    if (!is.null(s$fix) || !is.null(s$tie)) {
-      ft <- j2p_fix_tie_spec(s, sh, data)
-      ctx$skip_data <- union(ctx$skip_data, ft$skip_vars)
-      fv_nm <- paste0(nm, "_fix_val")
-      nf_nm <- paste0("n_free_", nm)
-      nfill_nm <- if (ft$has_tie) paste0("n_fill_", nm) else nf_nm
-      src_nm <- paste0(nm, "_src_idx")
+    if (!is.null(ft)) {
+      two <- length(ft$dims) == 2L
+      # 資料裡一個整數（n）或一條長度 n 的向量
+      give_n <- function(v, x) {
+        v <- new_name(v)
+        ctx$extra_data[[v]] <- x
+        ctx$extra_decls <- c(ctx$extra_decls, sprintf("int<lower=0> %s;", v))
+        v
+      }
+      give <- function(v, x, n, type = "array[%s] int %s;") {
+        v <- new_name(v)
+        ctx$extra_data[[v]] <- as.array(x)
+        ctx$extra_decls <- c(ctx$extra_decls, sprintf(type, n, v))
+        v
+      }
+      # 位置 pos 的索引，每軸一條
+      give_index <- function(pos, tag, n) {
+        if (!two) return(give(paste0(nm, "_", tag, "_idx"), pos, n))
+        rc <- arrayInd(pos, ft$dims)
+        c(give(paste0(nm, "_", tag, "_r"), rc[, 1L], n), give(paste0(nm, "_", tag, "_c"), rc[, 2L], n))
+      }
+      # fix(as_data = TRUE)：固定值是先驗的觀測值
+      if (!is.null(ft$held_idx)) {
+        hn_nm <- give_n(paste0("n_held_", nm), length(ft$held_idx))
+        at <- give_index(ft$held_idx, "held", hn_nm)
+        hv_nm <- give(paste0(nm, "_fixed"), ft$held_val, hn_nm, "vector[%s] %s;")
+        add("model", stan_prior(j2p_args_at(s, ctx, ft, at, ft$has_tie), hv_nm, hn_nm))
+      }
+      # 全部自由的純量：fix(NA)
+      if (ft$scalar && ft$n_free > 0L) {
+        add("par", sprintf("real%s %s;", bnd(j2p_bounds(s, ctx)), nm))
+        add("model", stan_prior(s, nm))
+        ctx$sym[[nm]] <- sh
+        next
+      }
+      fv_nm <- new_name(paste0(nm, "_fix_val"))
       ctx$extra_data[[fv_nm]] <- ft$fix_val
-      ctx$extra_data[[nf_nm]] <- ft$n_free
-      if (ft$has_tie) {
-        ctx$extra_data[[nfill_nm]] <- ft$n_fill
-        ctx$extra_data[[src_nm]] <- ft$src_idx
+      ctx$extra_decls <- c(ctx$extra_decls, sprintf("%s %s;", decl(sh, dimc), fv_nm))
+      add("tpar", sprintf("%s %s = %s;", decl(sh, dimc), nm, fv_nm))
+      if (ft$n_free > 0L) {
+        free_nm <- new_name(paste0(nm, "_free"))
+        nf_nm <- give_n(paste0("n_free_", nm), ft$n_free)
+        nfill_nm <- if (ft$has_tie) give_n(paste0("n_fill_", nm), ft$n_fill) else nf_nm
+        at <- give_index(ft$free_pos, "free", nfill_nm)
+        rhs_free <- if (ft$has_tie) sprintf("%s[%s[%s]]", free_nm, give(paste0(nm, "_src_idx"), ft$src_idx, nfill_nm), loop_k) else sprintf("%s[%s]", free_nm, loop_k)
+        s_free <- j2p_args_at(s, ctx, ft, at, ft$has_tie)
+        add("par", sprintf("vector%s[%s] %s;", bnd(j2p_bounds(s_free, ctx)), nf_nm, free_nm))
+        add("tpar", sprintf("for (%s in 1:%s) %s[%s] = %s;", loop_k, nfill_nm, nm, paste0(at, "[", loop_k, "]", collapse = ", "), rhs_free))
+        add("model", stan_prior(s_free, free_nm, nf_nm))
       }
-      rhs_free <- if (ft$has_tie) sprintf("%s_free[%s[k]]", nm, src_nm) else sprintf("%s_free[k]", nm)
-      if (length(sh$dims) == 1L) {
-        fi_nm <- paste0(nm, "_free_idx")
-        ctx$extra_data[[fi_nm]] <- ft$slot_idx
-        ctx$extra_decls <- c(ctx$extra_decls,
-          sprintf("int<lower=0> %s;", nf_nm),
-          if (ft$has_tie) sprintf("int<lower=0> %s;", nfill_nm),
-          sprintf("vector[%s] %s;", dimc[1], fv_nm),
-          sprintf("array[%s] int %s;", nfill_nm, fi_nm),
-          if (ft$has_tie) sprintf("array[%s] int %s;", nfill_nm, src_nm))
-        add("par", sprintf("vector%s[%s] %s_free;", bnd(b), nf_nm, nm))
-        add("tpar", sprintf("vector[%s] %s = %s;", dimc[1], nm, fv_nm))
-        add("tpar", sprintf("for (k in 1:%s) %s[%s[k]] = %s;", nfill_nm, nm, fi_nm, rhs_free))
-      } else {
-        fr_nm <- paste0(nm, "_free_r")
-        fc_nm <- paste0(nm, "_free_c")
-        ctx$extra_data[[fr_nm]] <- ft$slot_r
-        ctx$extra_data[[fc_nm]] <- ft$slot_c
-        ctx$extra_decls <- c(ctx$extra_decls,
-          sprintf("int<lower=0> %s;", nf_nm),
-          if (ft$has_tie) sprintf("int<lower=0> %s;", nfill_nm),
-          sprintf("matrix[%s, %s] %s;", dimc[1], dimc[2], fv_nm),
-          sprintf("array[%s] int %s;", nfill_nm, fr_nm),
-          sprintf("array[%s] int %s;", nfill_nm, fc_nm),
-          if (ft$has_tie) sprintf("array[%s] int %s;", nfill_nm, src_nm))
-        add("par", sprintf("vector%s[%s] %s_free;", bnd(b), nf_nm, nm))
-        add("tpar", sprintf("matrix[%s, %s] %s = %s;", dimc[1], dimc[2], nm, fv_nm))
-        add("tpar", sprintf("for (k in 1:%s) %s[%s[k], %s[k]] = %s;", nfill_nm, nm, fr_nm, fc_nm, rhs_free))
-      }
-      d <- stan_dist(s)
-      if (!is.null(d)) add("model", sprintf("%s_free ~ %s;", nm, d))
       ctx$sym[[nm]] <- sh
       next
     }
+    s <- j2p_matrix_args(s, ctx, sh)
     if (j2p_noncenter(s, ctx$sym, noncentered)) {
       mu <- E(s$args$mu); sg <- E(s$args$sigma)
       op <- if (length(sg$shape$dims) > 0L) ".*" else "*"
-      add("par", sprintf("%s z_%s;", decl(sh, dimc), nm))
-      add("tpar", sprintf("%s %s = %s + %s %s z_%s;", decl(sh, dimc), nm, mu$code, sg$code, op, nm))
-      add("model", sprintf("z_%s ~ std_normal();", nm))
+      z_nm <- new_name(paste0("z_", nm))
+      add("par", sprintf("%s %s;", decl(sh, dimc), z_nm))
+      add("tpar", sprintf("%s %s = %s + %s %s %s;", decl(sh, dimc), nm, mu$code, sg$code, op, z_nm))
+      add("model", sprintf("%s ~ std_normal();", if (length(sh$dims) == 2L) sprintf("to_vector(%s)", z_nm) else z_nm))
       ctx$sym[[nm]] <- sh; next
     }
-    add("par", sprintf("%s %s;", decl(sh, dimc, bnd(b)), nm))
-    d <- stan_dist(s)
-    if (!is.null(d)) {
-      tgt <- if (length(sh$dims) == 2L) sprintf("to_vector(%s)", nm) else nm
-      add("model", sprintf("%s ~ %s;", tgt, d))
-    }
+    add("par", sprintf("%s %s;", decl(sh, dimc, bnd(j2p_bounds(s, ctx))), nm))
+    add("model", stan_prior(s, nm, if (length(dimc) > 0L) paste(dimc, collapse = " * "), flat = length(sh$dims) == 2L))
     ctx$sym[[nm]] <- sh
   }
 
@@ -977,13 +1030,13 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
 
   # ---- 資料區塊：用到的資料才宣告 ----
   used <- unique(unlist(lapply(stmts, \(s) c(all.vars(s$value %||% quote(x)),
-                                             unlist(lapply(s$args, all.vars)),
+                                             unlist(lapply(c(s$args, list(s$lower, s$upper)), all.vars)),
                                              unlist(lapply(s$censor, all.vars)),
                                              if (!is.null(s$mixture)) c(s$lhs_vars, all.vars(s$mixture$weight),
                                                                         unlist(lapply(s$mixture$comps, all.vars))),
                                              if (s$role == "obs" && is.null(s$mixture)) s$name,
                                              all.vars(s$dim %||% quote(x))))))
-  used <- setdiff(intersect(used, names(data)), ctx$skip_data)
+  used <- intersect(used, names(data))
   dlines <- character(); sdata <- list()
   for (nm in used) {
     x <- data[[nm]]; sh <- j2p_data_shape(x)
@@ -1003,15 +1056,24 @@ jaba_to_stan <- function(model, data, noncentered = TRUE, strict = getOption("ja
   size_decl <- setdiff(names(ex), used)
   scal_used <- vapply(used, \(nm) length(data[[nm]]) == 1L, logical(1))
   need_sizes <- unique(unlist(regmatches(c(dlines, unlist(B)), gregexpr("\\b[A-Za-z_][A-Za-z0-9_]*\\b", c(dlines, unlist(B))))))
-  scal_extra <- setdiff(intersect(need_sizes, names(data)[vapply(data, \(x) length(x) == 1L, logical(1))]), used)
+  scal_extra <- setdiff(intersect(need_sizes, sizer$from_data()), used)
   for (nm in scal_extra) { sdata[[nm]] <- as.integer(data[[nm]]) }
   all_extra_sizes <- unique(c(scal_extra, size_decl))
   dlines <- c(sprintf("int<lower=0> %s;", all_extra_sizes), dlines, ctx$extra_decls)
+  j2p_stop_twice(intersect(names(ctx$extra_data), names(sdata)))
   for (nm in names(ctx$extra_data)) sdata[[nm]] <- ctx$extra_data[[nm]]
   is_scal <- grepl("^(int|real)", dlines)
   dlines <- c(dlines[is_scal], dlines[!is_scal])
   for (nm in size_decl) sdata[[nm]] <- ex[[nm]]
 
+  # 宣告過的名稱：整個程式共用的不能重複，model 區塊裡的與迴圈變數也不能和它們相同
+  declared <- function(lines) {
+    m <- regmatches(lines, regexec("^ *(?:array\\[[^]]*\\] *)?[a-z_]+(?:<[^>]*>)?(?:\\[[^]]*\\])? +([A-Za-z][A-Za-z0-9_]*) *(?:=|;)", lines, perl = TRUE))
+    unlist(lapply(m, `[`, 2L)[lengths(m) == 2L])
+  }
+  all_blocks <- declared(c(dlines, B$tdata, B$par, B$tpar))
+  loops <- unlist(regmatches(c(B$tpar, B$model), gregexpr("(?<=for \\()[A-Za-z0-9_]+", c(B$tpar, B$model), perl = TRUE)))
+  j2p_stop_twice(c(all_blocks[duplicated(all_blocks)], intersect(c(declared(B$model), loops), all_blocks)))
   blk <- function(name, lines) if (length(lines)) c(paste0(name, " {"), paste0("  ", lines), "}") else character()
   funs <- character()
   if (isTRUE(ctx$need_gather2)) funs <- c(funs,
@@ -1085,10 +1147,12 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
   stmts <- j2p_parse(model, data, strict = strict)
   ctx <- new.env()
   ctx$target <- "pymc"; ctx$sym <- j2p_symbols(stmts, data); ctx$data <- data; ctx$idx_names <- character()
+  ctx$taken <- j2p_taken(stmts, data, "pymc")
   ctx$enum_c_name <- NULL
   ctx$extra_data <- list(); ctx$extra_pre <- character()
   ei <- j2p_enum_info(stmts)
   defer_idx <- if (is.null(ei)) integer() else c(ei$enum_idx, ei$det_idx, ei$obs_idx)
+  j2p_check_obs(stmts, ei$obs_idx)
   body <- character()
   add <- function(...) body <<- c(body, paste0("    ", ...))
   E <- function(e) j2p_expr(e, ctx)
@@ -1136,6 +1200,15 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
       j2p_stop("PyMC: distribution `", s$dist, "()` is not mapped yet"))
     args <- c(sprintf("\"%s\"", s$name), if (nzchar(f[2])) f[2], extra, if (!is.null(sp)) paste0("shape=", sp), if (!is.null(o)) paste0("observed=", o))
     sprintf("pm.%s(%s)", f[1], paste(args, collapse = ", "))
+  }
+  new_name <- function(v) j2p_new_name(ctx, v)
+  # 有 lower、upper 的分配是截斷：pm.Truncated 帶著機率 P(lower < x < upper)
+  pymc_prior <- function(s, shape = NULL, obs = NULL, extra = NULL) {
+    if (!j2p_has_bounds(s)) return(pymc_dist(s, shape = shape, obs = obs, extra = extra))
+    b <- j2p_bounds(s, ctx)
+    inner <- sub("^pm\\.(\\w+)\\(\"[^\"]*\", ", "pm.\\1.dist(", pymc_dist(s))
+    sprintf("pm.Truncated(\"%s\", %s)", s$name, paste(c(inner, paste0("lower=", b$lo %||% "None"), paste0("upper=", b$hi %||% "None"),
+      if (!is.null(shape)) paste0("shape=", shape), if (!is.null(obs)) paste0("observed=", obs)), collapse = ", "))
   }
 
   for (k_st in seq_along(stmts)) {
@@ -1237,7 +1310,7 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
       o <- sprintf("data_%s", nm)
       if (s$dist %in% c("ordered_logistic", "ordered_probit")) o <- sprintf("data_%s - 1", nm)
       ctx$obs_names <- c(ctx$obs_names, nm)
-      add(sprintf("%s = %s", vnm, pymc_dist(s, obs = o))); next
+      add(sprintf("%s = %s", vnm, pymc_prior(s, obs = o))); next
     }
     sh <- j2p_param_shape(s, data, ctx$sym)
     if (s$dist == "dirichlet") {
@@ -1281,9 +1354,10 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
     if (s$dist == "lkj_corr") {
       K <- shp(s, list(dims = sh$dims[1]))
       # PyMC 6 的 LKJCorr 回傳相關矩陣的 Cholesky 因子 L（同 Stan 的 cholesky_factor_corr）
-      add(sprintf("L_%s = pm.LKJCorr(\"L_%s\", n=%s, eta=%s)", nm, nm, K, E(s$args$eta)$code))
-      add(sprintf("%s = pm.Deterministic(\"%s\", L_%s @ L_%s.T)", vnm, nm, nm, nm))
-      ctx$sym[[nm]] <- c(sh, list(chol = paste0("L_", nm))); next
+      L_nm <- new_name(paste0("L_", nm))
+      add(sprintf("%s = pm.LKJCorr(\"%s\", n=%s, eta=%s)", L_nm, L_nm, K, E(s$args$eta)$code))
+      add(sprintf("%s = pm.Deterministic(\"%s\", %s @ %s.T)", vnm, nm, L_nm, L_nm))
+      ctx$sym[[nm]] <- c(sh, list(chol = L_nm)); next
     }
     if (s$dist == "inv_wishart") {
       K <- as.integer(sh$dims[1])
@@ -1315,74 +1389,77 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
         if (is.name(cv) && !is.null(ctx$sym[[as.character(cv)]]$chol)) ctx$sym[[as.character(cv)]]$chol
         else sprintf("pt.linalg.cholesky(%s)", E(cv)$code)
       }
-      add(sprintf("chol_%s = %s", nm, chol))
+      chol_nm <- new_name(paste0("chol_", nm))
+      add(sprintf("%s = %s", chol_nm, chol))
       sp <- if (length(sh$dims) == 2L) sprintf("(%s, %d)", if (is.name(s$dim)) j2p_py_id(as.character(s$dim)) else sh$dims[1], sh$dims[2]) else as.character(sh$dims)
       if (length(sh$dims) == 2L && j2p_noncenter(s, ctx$sym, noncentered)) {
-        add(sprintf("z_%s = pm.Normal(\"z_%s\", 0.0, 1.0, shape=%s)", nm, nm, sp))
-        add(sprintf("%s = %s + z_%s @ chol_%s.T", vnm, mu, nm, nm))
+        z_nm <- new_name(paste0("z_", nm))
+        add(sprintf("%s = pm.Normal(\"%s\", 0.0, 1.0, shape=%s)", z_nm, z_nm, sp))
+        add(sprintf("%s = %s + %s @ %s.T", vnm, mu, z_nm, chol_nm))
       } else {
-        add(sprintf("%s = pm.MvNormal(\"%s\", mu=%s, chol=chol_%s, shape=%s)", vnm, nm, mu, nm, sp))
+        add(sprintf("%s = pm.MvNormal(\"%s\", mu=%s, chol=%s, shape=%s)", vnm, nm, mu, chol_nm, sp))
       }
       ctx$sym[[nm]] <- sh; next
     }
     sp <- shp(s, sh)
     if (!is.null(s$fix) || !is.null(s$tie)) {
       ft <- j2p_fix_tie_spec(s, sh, data)
-      inner_dist <- pymc_dist(s, shape = NULL)
-      fv_nm <- paste0(nm, "_fix_val")
-      src_nm <- paste0(nm, "_src_idx")
-      ctx$extra_data[[fv_nm]] <- ft$fix_val
-      ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"float64\")", fv_nm, fv_nm))
-      if (ft$has_tie) {
-        ctx$extra_data[[src_nm]] <- as.integer(ft$src_idx - 1L)
-        ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"int64\")", src_nm, src_nm))
+      give <- function(v, x, type = "int64") {
+        v <- new_name(v)
+        ctx$extra_data[[v]] <- x
+        ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"%s\")", v, v, type))
+        v
       }
-      free_call <- sub(sprintf("^pm\\.(\\w+)\\(\"%s\"", nm), sprintf("pm.\\1(\"%s_free\"", nm), inner_dist)
-      free_call <- sub("\\)$", sprintf(", shape=%d)", ft$n_free), free_call)
-      add(sprintf("%s_free = %s", nm, free_call))
-      rhs_free <- if (ft$has_tie) sprintf("%s_free[%s]", nm, src_nm) else sprintf("%s_free", nm)
-      if (length(sh$dims) == 1L) {
-        fi_nm <- paste0(nm, "_free_idx")
-        ctx$extra_data[[fi_nm]] <- as.integer(ft$slot_idx - 1L)
-        ctx$extra_pre <- c(ctx$extra_pre, sprintf("%s = data[\"%s\"].astype(\"int64\")", fi_nm, fi_nm))
-        add(sprintf("%s = pm.Deterministic(\"%s\", pt.set_subtensor(pt.as_tensor_variable(%s)[%s], %s))",
-                    vnm, nm, fv_nm, fi_nm, rhs_free))
+      # 位置 pos 的索引（0 起算），每軸一條
+      give_index <- function(pos, tag) {
+        if (length(ft$dims) == 1L) return(give(paste0(nm, "_", tag, "_idx"), as.array(pos - 1L)))
+        rc <- arrayInd(pos, ft$dims) - 1L
+        c(give(paste0(nm, "_", tag, "_r"), as.array(rc[, 1L])), give(paste0(nm, "_", tag, "_c"), as.array(rc[, 2L])))
+      }
+      # fix(as_data = TRUE)：固定值是先驗的觀測值
+      if (!is.null(ft$held_idx)) {
+        s_held <- j2p_args_at(s, ctx, ft, give_index(ft$held_idx, "held"), ft$has_tie)
+        s_held$name <- give(paste0(nm, "_fixed"), as.array(ft$held_val), "float64")
+        add(pymc_prior(s_held, obs = s_held$name))
+      }
+      if (ft$scalar && ft$n_free > 0L) {
+        add(sprintf("%s = %s", vnm, pymc_prior(s)))
+        ctx$sym[[nm]] <- sh
+        next
+      }
+      fv_nm <- give(paste0(nm, "_fix_val"), ft$fix_val, "float64")
+      if (ft$n_free == 0L) {
+        add(sprintf("%s = pm.Deterministic(\"%s\", pt.as_tensor_variable(%s))", vnm, nm, fv_nm))
       } else {
-        fr_nm <- paste0(nm, "_free_r")
-        fc_nm <- paste0(nm, "_free_c")
-        ctx$extra_data[[fr_nm]] <- as.integer(ft$slot_r - 1L)
-        ctx$extra_data[[fc_nm]] <- as.integer(ft$slot_c - 1L)
-        ctx$extra_pre <- c(ctx$extra_pre,
-          sprintf("%s = data[\"%s\"].astype(\"int64\")", fr_nm, fr_nm),
-          sprintf("%s = data[\"%s\"].astype(\"int64\")", fc_nm, fc_nm))
-        add(sprintf("%s = pm.Deterministic(\"%s\", pt.set_subtensor(pt.as_tensor_variable(%s)[%s, %s], %s))",
-                    vnm, nm, fv_nm, fr_nm, fc_nm, rhs_free))
+        at <- give_index(ft$free_pos, "free")
+        s_free <- j2p_args_at(s, ctx, ft, at, ft$has_tie)
+        s_free$name <- new_name(paste0(nm, "_free"))
+        add(sprintf("%s = %s", s_free$name, pymc_prior(s_free, shape = as.character(ft$n_free))))
+        rhs_free <- if (ft$has_tie) sprintf("%s[%s]", s_free$name, give(paste0(nm, "_src_idx"), as.array(ft$src_idx - 1L))) else s_free$name
+        add(sprintf("%s = pm.Deterministic(\"%s\", pt.set_subtensor(pt.as_tensor_variable(%s)[%s], %s))",
+          vnm, nm, fv_nm, paste(at, collapse = ", "), rhs_free))
       }
       ctx$sym[[nm]] <- sh
       next
     }
+    s <- j2p_matrix_args(s, ctx, sh)
     if (j2p_noncenter(s, ctx$sym, noncentered)) {
       mu <- E(s$args$mu)$code; sg <- E(s$args$sigma)$code
-      add(sprintf("z_%s = pm.Normal(\"z_%s\", 0.0, 1.0%s)", nm, nm, if (!is.null(sp)) paste0(", shape=", sp) else ""))
+      z_nm <- new_name(paste0("z_", nm))
+      add(sprintf("%s = pm.Normal(\"%s\", 0.0, 1.0%s)", z_nm, z_nm, if (!is.null(sp)) paste0(", shape=", sp) else ""))
       wrap <- prod(sh$dims) <= 100
-      add(if (wrap) sprintf("%s = pm.Deterministic(\"%s\", %s + %s * z_%s)", vnm, nm, mu, sg, nm) else sprintf("%s = %s + %s * z_%s", vnm, mu, sg, nm))
+      add(if (wrap) sprintf("%s = pm.Deterministic(\"%s\", %s + %s * %s)", vnm, nm, mu, sg, z_nm) else sprintf("%s = %s + %s * %s", vnm, mu, sg, z_nm))
       ctx$sym[[nm]] <- sh; next
     }
     extra <- NULL
     if (!is.null(s$ordered)) {
+      j2p_check_ordered(s, sh, data)
       K <- sh$dims[length(sh$dims)]
       init <- sprintf("np.linspace(-1.0, 1.0, %d)", K)
       if (length(sh$dims) == 2L) init <- sprintf("np.tile(%s, (%d, 1))", init, sh$dims[1])
       extra <- c("transform=pm.distributions.transforms.ordered", paste0("initval=", init))
     }
-    b <- j2p_bounds(s, data)
-    if ((!is.null(s$lower) || !is.null(s$upper))) {
-      inner <- sub(sprintf("^pm\\.(\\w+)\\(\"%s\", ", nm), "pm.\\1.dist(", pymc_dist(s))
-      add(sprintf("%s = pm.Truncated(\"%s\", %s, lower=%s, upper=%s%s)", vnm, nm, inner, b$lo %||% "None", b$hi %||% "None",
-                  if (!is.null(sp)) paste0(", shape=", sp) else ""))
-    } else {
-      add(sprintf("%s = %s", vnm, pymc_dist(s, shape = sp, extra = extra)))
-    }
+    add(sprintf("%s = %s", vnm, pymc_prior(s, shape = sp, extra = extra)))
     ctx$sym[[nm]] <- sh
   }
 
@@ -1645,15 +1722,22 @@ jaba_to_pymc <- function(model, data, noncentered = TRUE, data_file = "data.json
            "# generated by jaba.ir::jaba_to_pymc() from a jaba_model()",
            sprintf("with open(\"%s\") as f:", data_file),
            "    data = {k: np.asarray(v) for k, v in json.load(f).items()}")
-  for (nm in scalar_data) {
+  # 模式沒有讀的資料不進程式：它可能剛好和程式自己的名稱相同
+  read <- all.vars(model$expr)
+  for (nm in intersect(scalar_data, read)) {
     vnm <- j2p_py_id(nm)
     if (vnm %in% used) pre <- c(pre, sprintf("%s = data[\"%s\"].item()", vnm, nm))
   }
-  for (nm in names(data)) {
+  for (nm in intersect(names(data), read)) {
     if (paste0("data_", nm) %in% used) pre <- c(pre, sprintf("data_%s = data[\"%s\"]", nm, nm))
     if (paste0(nm, "_idx") %in% used) pre <- c(pre, sprintf("%s_idx = data[\"%s\"].astype(\"int64\") - 1", nm, nm))
   }
   pre <- c(pre, ctx$extra_pre)
+  j2p_stop_twice(intersect(names(ctx$extra_data), intersect(names(data), read)))
+  lines <- c(pre, body)
+  assigned <- sub(" = .*", "", trimws(grep("^(    )?[A-Za-z][A-Za-z0-9_]* = ", lines, value = TRUE)))
+  # 只有一個值的觀測變數先讀成數字，再是模式的節點：同一個量
+  j2p_stop_twice(setdiff(assigned[duplicated(assigned)], intersect(names(data), vapply(stmts, `[[`, "", "name"))))
   out_data <- data
   for (nm in names(ctx$extra_data)) out_data[[nm]] <- ctx$extra_data[[nm]]
   code <- c(pre, "", "with pm.Model() as model:", body)

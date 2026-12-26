@@ -18,6 +18,7 @@
 # 2. 心計原生原語：
 #    - |> ordered(axis = )：嚴格遞增切點變換（strict 模式下 ordered_logistic/ordered_probit 的自由切點必加）
 #    - |> tie(map)：參數相等拘束（可與 |> fix() 與 |> ordered() 組合；自動降階為單一自由參數 + 決定性映射，絕不重複計先驗）
+#    - |> fix(v)：固定的元素預設不是先驗參數的資料（沒有先驗的列）；fix(v, as_data = TRUE) 才算（見 dsl_fix.R）
 #    - multi_normal(mu, sd = s, corr = R)：直接銜接 lkj_corr() 與標準差向量，自動組裝共變異矩陣
 # 3. 關閉隱式魔法（strict = TRUE）：
 #    - 觀測敘述須明確標註 observed = TRUE
@@ -46,7 +47,9 @@
 #'   parameter it is one number, a matrix with one value for every element, or a
 #'   vector as long as one axis.
 #' * `x ~ dist(...) |> fix(values)`: fix selected elements (`NA` for free). The
-#'   values must lie in the range of the prior.
+#'   values must lie in the range of the prior. The fixed elements are not data
+#'   for the parameters of the prior; `fix(values, as_data = TRUE)` counts them
+#'   (see the section on fixed values).
 #' * `x ~ dist(...) |> tie(map)`: constrain elements sharing the same non-`NA`
 #'   label to a single free parameter (composable with `fix()`, `ordered()`,
 #'   and `cut()`).
@@ -58,6 +61,14 @@
 #'   modular (two-step / cut-posterior) estimation.
 #' * `y ~ dist(..., observed = TRUE) |> censor(lower =, upper =)`: censored data.
 #' * `x <- expression`: deterministic quantity.
+#'
+#' @section Fixed values and the prior:
+#' In `u ~ normal(0, tau, dim = 12) |> fix(v)` with 8 values in `v` and 4 `NA`,
+#' `tau` is estimated from the 4 free elements. The 8 fixed elements are
+#' constants: what reads them keeps reading them, and their log density under the
+#' prior is not in the model. With `fix(v, as_data = TRUE)` the 8 values are
+#' observations of the same prior, and `tau` is estimated from all 12.
+#' The help page has the rules for each kind of prior.
 #'
 #' @section What an expression may contain:
 #' An expression is evaluated row by row, so the functions in it must work on
@@ -111,6 +122,8 @@ print.jaba_dsl <- function(x, ...) {
   cat(sprintf("jaba model: %d statements (%d with `~`, %d deterministic)\n", length(stmts), n_stoch,
     length(stmts) - n_stoch))
   for (st in stmts) cat(paste0("  ", deparse(st, width.cutoff = 100L)), sep = "\n")
+  held <- unlist(lapply(stmts, dsl_fix_mark))
+  if (length(held) > 0L) cat("held by fix():", paste(held, collapse = "; "), "\n")
   if (length(x$inference) > 0L) {
     cat("inference set with dsl_set_inference():", paste(names(x$inference), collapse = ", "), "\n")
   }
@@ -376,7 +389,7 @@ dsl_method <- function(m, name, strict = TRUE) {
 dsl_peel_pipes <- function(rhs, name, strict = TRUE) {
   method_verbs <- c(names(dsl_methods), "integrate")
   all_verbs <- c("fix", "tie", "ordered", "cut", "censor", method_verbs)
-  out <- list(rhs = rhs, fix = NULL, tie = NULL, ordered = NULL, cut = NULL, censor = NULL, method = NULL)
+  out <- list(rhs = rhs, fix = NULL, as_data = NULL, tie = NULL, ordered = NULL, cut = NULL, censor = NULL, method = NULL)
   seen <- character()
 
   while (is.call(rhs) && is.name(rhs[[1]]) && as.character(rhs[[1]]) %in% all_verbs) {
@@ -393,10 +406,9 @@ dsl_peel_pipes <- function(rhs, name, strict = TRUE) {
     }
     seen <- c(seen, key)
     if (fn == "fix") {
-      if (length(rhs) != 3L || (!is.null(names(rhs)[3]) && nzchar(names(rhs)[3]))) {
-        stop(sprintf("jaba_model: write `%s ~ dist(...) |> fix(values)`, NA for the elements to estimate", name), call. = FALSE)
-      }
-      out$fix <- rhs[[3]]
+      f <- dsl_parse_fix(rhs, name)
+      out$fix <- f$values
+      out$as_data <- f$as_data
     } else if (fn == "tie") {
       if (length(rhs) != 3L || (!is.null(names(rhs)[3]) && nzchar(names(rhs)[3]))) {
         stop(sprintf("jaba_model: write `%s ~ dist(...) |> tie(map)` with a label vector/matrix/array", name), call. = FALSE)
@@ -734,7 +746,7 @@ dsl_statement <- function(s, strict = TRUE) {
   m$args <- lapply(m$args, dsl_rename_funs, strict = strict)
   m$lower <- dsl_rename_funs(m$lower, strict = strict)
   m$upper <- dsl_rename_funs(m$upper, strict = strict)
-  c(list(kind = "stoch", name = name, method = peeled$method, fix = peeled$fix, tie = peeled$tie,
+  c(list(kind = "stoch", name = name, method = peeled$method, fix = peeled$fix, as_data = peeled$as_data, tie = peeled$tie,
     ordered = peeled$ordered, cut = peeled$cut, censor = peeled$censor), m)
 }
 
@@ -1467,7 +1479,7 @@ dsl_loop <- function(stmt, var, n, from = 1L) {
 
 # 遞迴將表達式內所有範圍切片（如 s[1:K]、exp(log_s[1:K])、2 * s[g[i], 1:K]、R[1:K, 1:K]）的 1:K 換成純量索引 reps
 dsl_replace_range_slots <- function(expr, reps) {
-  if (!is.call(expr)) return(expr)
+  if (!is.call(expr) || dsl_is_reducer(expr)) return(expr)
   if (identical(expr[[1]], as.name("["))) {
     out <- expr
     slot <- 0L
@@ -2096,16 +2108,7 @@ dsl_tie_stmt <- function(s, ctx, iv) {
   fix_vec <- rep(NA_real_, n_el)
   has_fix <- !is.null(s$fix)
   if (has_fix) {
-    fvals <- dsl_eval(s$fix, ctx, paste0("fix() of `", s$name, "`"))
-    if (!is.null(dim(fvals)) && !identical(as.integer(dim(fvals)), as.integer(dims))) {
-      stop(sprintf("jaba_model: fix() for `%s` has dimensions %s, expected %s",
-        s$name, paste(dim(fvals), collapse = " x "), paste(dims, collapse = " x ")), call. = FALSE)
-    }
-    if (length(fvals) == 1L) fvals <- rep(fvals, n_el)
-    if (length(fvals) != n_el) {
-      stop(sprintf("jaba_model: fix() for `%s` needs %d values (NA for the ones to estimate)", s$name, n_el), call. = FALSE)
-    }
-    fix_vec <- as.numeric(as.vector(fvals))
+    fix_vec <- dsl_fix_values(s, dims, ctx)
   }
   is_fixed <- !is.na(fix_vec)
 
@@ -2135,10 +2138,6 @@ dsl_tie_stmt <- function(s, ctx, iv) {
     free_idx[pos] <- m
   }
   M <- length(keys)
-  if (M == 0L) {
-    stop(sprintf("jaba_model: tie() + fix() on `%s` leaves zero free parameters", s$name), call. = FALSE)
-  }
-
   # 先驗參數與截斷界須為純量（同一自由參數共用單一先驗）
   for (anm in names(s$args)) {
     r <- dsl_rows(s$args[[anm]], ctx$dims)
@@ -2159,17 +2158,29 @@ dsl_tie_stmt <- function(s, ctx, iv) {
   s_free$name <- free_name
   da <- dsl_dist_args(s_free, ctx, M, iv$i)
   free_sym <- as.name(free_name)
-  prior_lhs <- if (M == 1L) free_sym else call("[", free_sym, iv$i)
-  prior_stmt <- call("~", prior_lhs, dsl_truncate(spec$ir(da$args), s_free, ctx, M, iv$i))
-  prior_code <- if (M == 1L) prior_stmt else dsl_loop(prior_stmt, iv$i, M)
-  dsl_check_fix(s$name, fix_vec, dims, prior_stmt, s$dist, ctx)
-  ctx$dims[[free_name]] <- M
+  prior_rhs <- dsl_truncate(spec$ir(da$args), s_free, ctx, M, iv$i)
+  prior_code <- if (M == 1L) {
+    list(call("~", free_sym, prior_rhs))
+  } else if (M > 1L) {
+    list(dsl_loop(call("~", call("[", free_sym, iv$i), prior_rhs), iv$i, M))
+  }
+  dsl_check_fix(s$name, fix_vec, dims, call("~", free_sym, prior_rhs), s$dist, ctx)
+  if (M > 0L) ctx$dims[[free_name]] <- M
+  # as_data = TRUE：固定值當成同一個先驗的觀測值。同一個標籤是一個值，只算一次
+  data_name <- NULL
+  if (any(is_fixed) && s$as_data) {
+    once <- dsl_held_once(s$name, fix_vec, tie_vec)
+    copy <- dsl_held_data(call("~", free_sym, prior_rhs), s$name, fix_vec[once], once, dims, character(), ctx, iv)
+    data_name <- copy$name
+    prior_code <- c(prior_code, list(copy$code))
+  }
 
   # 驗證 ordered() + tie() 的嚴格遞增區塊對應到 free_name
   ord_entry <- NULL
+  ord_ax <- NULL
   if (!is.null(s$ordered)) {
-    ax <- dsl_resolve_ordered_axis(s$ordered, dims, dnames, s$name, ctx)
-    raw_blks <- ordered_blocks(dims, axis = ax)
+    ord_ax <- dsl_resolve_ordered_axis(s$ordered, dims, dnames, s$name, ctx)
+    raw_blks <- ordered_blocks(dims, axis = ord_ax)
     mapped_blks <- list()
     seen_keys <- character()
     used_elems <- integer()
@@ -2199,7 +2210,7 @@ dsl_tie_stmt <- function(s, ctx, iv) {
         mapped_blks[[length(mapped_blks) + 1L]] <- as.integer(fids)
       }
     }
-    ord_entry <- list(free_var = free_name, axis = ax, blocks = mapped_blks, source = s$name)
+    if (M > 0L) ord_entry <- list(free_var = free_name, axis = ord_ax, blocks = mapped_blks, source = s$name)
   }
 
   # 決定性重建 <name>：無固定值時單一維度迴圈；有固定值時拆成固定與自由兩筆靜態索引宣告（O(1) decls）
@@ -2217,43 +2228,20 @@ dsl_tie_stmt <- function(s, ctx, iv) {
     for (ax in rev(seq_along(dims))) st <- dsl_loop(st, idx_vars[[ax]], dims[ax])
     det_stmts <- list(st)
   } else {
-    coords_mat <- if (length(dims) == 1L) matrix(seq_len(n_el), ncol = 1L) else arrayInd(seq_len(n_el), dims)
-    mk_pos_lhs <- function(pos_vec, prefix, loop_v) {
-      if (length(pos_vec) == 1L) {
-        subs <- lapply(seq_along(dims), \(a) as.integer(coords_mat[pos_vec, a]))
-        return(as.call(c(list(as.name("["), x), subs)))
-      }
-      subs <- lapply(seq_along(dims), \(a) {
-        cn <- dsl_new_name(ctx, paste0(s$name, "_", prefix, "_a", a))
-        ctx$constants[[cn]] <- as.integer(coords_mat[pos_vec, a])
-        ctx$dims[[cn]] <- length(pos_vec)
-        call("[", as.name(cn), loop_v)
-      })
-      as.call(c(list(as.name("["), x), subs))
-    }
-    fix_pos <- which(is_fixed)
     free_pos <- which(!is_fixed)
-    # 固定槽位
-    if (length(fix_pos) == 1L) {
-      det_stmts <- c(det_stmts, list(call("<-", mk_pos_lhs(fix_pos, "fix", iv$i), fix_vec[fix_pos])))
-    } else {
-      fv_name <- dsl_new_name(ctx, paste0(s$name, "_fix_val"))
-      ctx$constants[[fv_name]] <- fix_vec[fix_pos]
-      ctx$dims[[fv_name]] <- length(fix_pos)
-      st_f <- call("<-", mk_pos_lhs(fix_pos, "fix", iv$i), call("[", as.name(fv_name), iv$i))
-      det_stmts <- c(det_stmts, list(dsl_loop(st_f, iv$i, length(fix_pos))))
-    }
-    # 自由槽位
-    if (length(free_pos) == 1L) {
-      rhs_u <- if (M == 1L) free_sym else call("[", free_sym, as.integer(free_idx[free_pos]))
-      det_stmts <- c(det_stmts, list(call("<-", mk_pos_lhs(free_pos, "free", iv$i), rhs_u)))
-    } else {
-      fm_name <- dsl_new_name(ctx, paste0(s$name, "_free_map"))
-      ctx$constants[[fm_name]] <- as.integer(free_idx[free_pos])
-      ctx$dims[[fm_name]] <- length(free_pos)
-      rhs_u <- if (M == 1L) free_sym else call("[", free_sym, call("[", as.name(fm_name), iv$i))
-      st_u <- call("<-", mk_pos_lhs(free_pos, "free", iv$i), rhs_u)
-      det_stmts <- c(det_stmts, list(dsl_loop(st_u, iv$i, length(free_pos))))
+    det_stmts <- list(dsl_fixed_values_stmt(s$name, fix_vec, dims, ctx, iv))
+    if (length(free_pos) > 0L) {
+      lhs_u <- as.call(c(list(as.name("["), x), dsl_pos_index(s$name, "free", free_pos, dims, ctx, iv$i)))
+      if (length(free_pos) == 1L) {
+        rhs_u <- if (M == 1L) free_sym else call("[", free_sym, as.integer(free_idx[free_pos]))
+        det_stmts <- c(det_stmts, list(call("<-", lhs_u, rhs_u)))
+      } else {
+        fm_name <- dsl_new_name(ctx, paste0(s$name, "_free_map"))
+        ctx$constants[[fm_name]] <- as.integer(free_idx[free_pos])
+        ctx$dims[[fm_name]] <- length(free_pos)
+        rhs_u <- if (M == 1L) free_sym else call("[", free_sym, call("[", as.name(fm_name), iv$i))
+        det_stmts <- c(det_stmts, list(dsl_loop(call("<-", lhs_u, rhs_u), iv$i, length(free_pos))))
+      }
     }
   }
 
@@ -2263,12 +2251,14 @@ dsl_tie_stmt <- function(s, ctx, iv) {
   fix_arr <- if (!has_fix) NULL else if (length(dims) == 1L) fix_vec else array(fix_vec, dim = dims)
 
   list(
-    code = c(list(prior_code), det_stmts),
-    free_var = free_name,
+    code = c(prior_code, det_stmts),
+    free_var = if (M > 0L) free_name,
+    data_var = data_name,
     n_free = M,
     map = map_arr,
     fixed = fix_arr,
-    ordered_entry = ord_entry
+    ordered_entry = ord_entry,
+    ordered_axis = ord_ax
   )
 }
 
@@ -2398,8 +2388,10 @@ dsl_validate_coords <- function(coords) {
 #'   `ordered_logistic()`/`ordered_probit()`, and no `integrate()` or bare
 #'   `mixture()`/`loglik()`. Set `strict = FALSE` for legacy compatibility.
 #' @return A list containing `code`, `latent`, `constants`, `sr_adaptive`,
-#'   `sr_grid`, `vi`, `fix`, `map`, `tie`, `ordered`, `cut`, `coords`,
-#'   `dim_names`, and `data`.
+#'   `sr_grid`, `vi`, `held`, `tie`, `ordered`, `cut`, `coords`,
+#'   `dim_names`, and `data`. `held` has one entry for every variable with fixed
+#'   elements (see the help page). `fix` and `map` are empty lists: the fixed
+#'   elements are constants of `code`.
 #' @export
 dsl_translate <- function(model, data, coords = NULL, inference = NULL,
                           strict = getOption("jaba.ir.strict", TRUE)) {
@@ -2498,8 +2490,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   out <- list()
   latent <- list()
   opts <- list()
-  fixes <- list()
-  maps <- list()
+  held <- list()
   ties <- list()
   ordered_out <- list()
   unknown_stmts <- list()
@@ -2765,14 +2756,30 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
     } else if (!is.null(s$tie)) {
       ts <- dsl_tie_stmt(s, ctx, iv)
       out <- c(out, ts$code)
-      ties[[s$name]] <- list(free_var = ts$free_var, map = ts$map, n_free = ts$n_free, fixed = ts$fixed)
-      if (!is.null(ts$ordered_entry)) {
-        ordered_out[[ts$free_var]] <- ts$ordered_entry
-        ordered_axis_map[[s$name]] <- ts$ordered_entry$axis
+      # 全部固定時沒有自由參數，不是等值限制，只剩常數
+      if (ts$n_free > 0L) {
+        ties[[s$name]] <- list(free_var = ts$free_var, map = ts$map, n_free = ts$n_free, fixed = ts$fixed)
       }
-      active_par_name <- ts$free_var
+      if (any(!is.na(ts$fixed))) {
+        held[[s$name]] <- list(values = ts$fixed, as_data = s$as_data, free_var = ts$free_var, data_var = ts$data_var, stmt = s)
+      }
+      if (!is.null(ts$ordered_entry)) ordered_out[[ts$free_var]] <- ts$ordered_entry
+      if (!is.null(ts$ordered_axis)) ordered_axis_map[[s$name]] <- ts$ordered_axis
+      active_par_name <- ts$free_var %||% s$name
     } else {
+      if (!is.null(s$fix)) dsl_check_fix_dist(s)
       code_s <- dsl_dist_stmt(s, ctx, iv)
+      if (!is.null(s$fix)) {
+        dims_v <- ctx$dims[[s$name]]
+        vals <- dsl_fix_values(s, dims_v, ctx)
+        if (is.null(dsl_dist_table()[[s$dist]]$out)) dsl_check_fix(s$name, vals, dims_v, code_s[[1L]], s$dist, ctx)
+        if (!all(is.na(vals))) {
+          fx <- dsl_fix_stmt(s, code_s, vals, dims_v, ctx, iv)
+          code_s <- fx$code
+          held[[s$name]] <- list(values = if (length(dims_v) >= 2L) array(vals, dim = dims_v) else vals, as_data = s$as_data,
+            free_var = if (anyNA(vals)) s$name, data_var = fx$data_var, stmt = s)
+        }
+      }
       out <- c(out, code_s)
     }
 
@@ -2789,27 +2796,6 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
       ax <- dsl_resolve_ordered_axis(s$ordered, ctx$dims[[s$name]], ctx$dim_names[[s$name]], s$name, ctx)
       ordered_out[[s$name]] <- list(axis = ax)
       ordered_axis_map[[s$name]] <- ax
-    }
-    if (!is.null(s$fix) && is.null(s$tie)) {
-      if (!is.null(dsl_dist_table()[[s$dist]]$out)) {
-        stop(sprintf("jaba_model: fix() is available for univariate distributions, not %s()", s$dist), call. = FALSE)
-      }
-      vals <- dsl_eval(s$fix, ctx, paste0("fix() of `", s$name, "`"))
-      dims_v <- ctx$dims[[s$name]]
-      if (!is.null(dim(vals)) && !identical(as.integer(dim(vals)), as.integer(dims_v))) {
-        stop(sprintf("jaba_model: fix() for `%s` has dimensions %s, expected %s",
-          s$name, paste(dim(vals), collapse = " x "), paste(dims_v, collapse = " x ")), call. = FALSE)
-      }
-      n_el <- prod(dims_v)
-      if (length(vals) == 1L) vals <- rep(vals, n_el)
-      if (length(vals) != n_el) {
-        stop(sprintf("jaba_model: fix() for `%s` needs %d values (NA for the ones to estimate)", s$name, n_el), call. = FALSE)
-      }
-      dsl_check_fix(s$name, vals, dims_v, code_s[[1L]], s$dist, ctx)
-      if (length(dims_v) >= 2L) vals <- array(vals, dim = dims_v)
-      free_mask <- is.na(vals)
-      fixes[[s$name]] <- vals
-      maps[[s$name]] <- factor(ifelse(free_mask, cumsum(free_mask), NA))
     }
     if (!is.null(s$cut)) {
       cut_vars <- c(cut_vars, active_par_name)
@@ -2919,8 +2905,12 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
     sr_adaptive = sr_adaptive,
     sr_grid = sr_grid,
     vi = vi,
-    fix = fixes,
-    map = maps,
+    # fix() 的值在 held，固定元素在 code 裡已經是常數。這兩欄留著空的，給還會讀它們的引擎
+    fix = list(),
+    map = list(),
+    held = lapply(stats::setNames(names(held), names(held)), \(v) {
+      dsl_held_entry(v, held[[v]], dsl_prior_unknowns(held[[v]]$stmt, stmts, held, data))
+    }),
     tie = ties,
     ordered = ordered_out,
     cut = cut_out,

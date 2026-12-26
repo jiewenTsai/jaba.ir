@@ -54,4 +54,8 @@ changed after it was compiled.
 }
 \value{
 An IR object containing declarations, variable table, topological order, row-level dependency graph, and (after \code{ir_layer()}) layer and transform plans.
+\code{held} is a named list with the positions of the elements held by \code{fix()} in every variable that has some.
+\code{ir_held_parents(ir, rows)} gives the variables held by \code{fix()} that the declarations of \code{rows} read, also
+through deterministic ones; \code{ir_auto_layers()} uses it so that fixing a standard deviation does not change how the
+variable below it is integrated.
 }

@@ -21,6 +21,7 @@ Status: under development. The interface may still change, the package is not on
 - **Psychometric Primitives & Dimensional Safety**
   - `|> ordered(axis = )`: stick-breaking ascending transform with exact log-Jacobian for 1D/2D/3D cutpoints.
   - `|> tie(map)`: equality constraints composable with `|> fix()` and `|> ordered()`, lowering to one canonical free parameter per constraint group (zero prior double-counting).
+  - `|> fix(values)`: elements held at given values are constants, not data for the parameters of their prior. `|> fix(values, as_data = TRUE)` counts them as data, for known values from the same population, such as the abilities of anchor persons. `dsl_translate()` returns in `held` which elements are fixed, whether they count and for which parameters.
   - `multi_normal(mu, sd = s, corr = R)`: direct covariance construction from `lkj_corr()` and SD vectors.
   - Bounds (`lower =`, `upper =`) as one number, one per element, or one per row or column. `fix()` outside the range of the prior, and rounding of a continuous unknown (`round()`, `as.integer()`, `%%`), stop with the names.
   - PyMC-style named dimensions and `coords` (`dim = c("person", "item")` or `dim = c(person = N, item = J)`) with named-axis 2D/3D broadcasting.

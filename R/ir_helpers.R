@@ -156,6 +156,11 @@ marg_setup <- function(ir, z) {
       parent_gid = ifelse(par_idx > 0L, z_gid[pmax(1L, par_idx)], NA_integer_)
     )
   } else {
+    if (length(ir$held[[z]]) > 0L) {
+      stop(sprintf(paste0("marginalize: fix() holds elements of `%s`, which is summed over its classes, and the sum cannot hold single ",
+        "elements. Give the known classes in `data` as `%s`, with NA for the unknown ones, and write its prior with observed = TRUE"),
+      z, z), call. = FALSE)
+    }
     if (length(z_decl) != 1L) stop("marginalize: ", z, " must come from a single declaration")
     dz <- decls[[z_decl]]
     multi <- identical(dz$dist, "dbern")
