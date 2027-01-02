@@ -44,4 +44,4 @@ Each line was seen as a message of a small fit.
 - A covariance matrix per group, `inv_wishart(dim = G)`: no method takes it. `jaba_graph()` stops and prints a form that runs in
   all four; three factors are in `COMING_FROM.md`, 'Two groups'.
 - `logLik()` needs a maximum and stops after `gibbs()` and `nuts()`; `AIC()` and `anova()` stop after `variational()` with
-  its default. `loo::loo()` works after `gibbs()` only. `?distributions` has the whole table.
+  its default. `loo::loo()` works after `gibbs()`, and after `nuts()` for the models that `gibbs()` takes. `?distributions` has the whole table.

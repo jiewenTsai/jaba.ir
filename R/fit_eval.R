@@ -144,8 +144,9 @@ derived_open <- function(g) {
 }
 
 #' @rdname graph_results
-#' @param pars For `summary()`: variables (`"b"`), elements (`"b[2]"`), or variables of `<-` lines; all parameters by default.
-#' @details `summary()` gives the table of [fit_table()]. A quantity that the model computes, such as `ab <- a * b`, is listed when you
+#' @param pars For `summary()`: variables (`"b"`), elements (`"b[2]"`), or variables of `<-` lines; by default all that were not integrated out.
+#' @details `summary()` gives the table of [fit_table()]. It lists the same elements as `coef()`, and a line below the table names the variables
+#'   that are left out; `summary(f, pars = "theta")` shows them. A quantity that the model computes, such as `ab <- a * b`, is listed when you
 #'   ask for it: `summary(f, pars = c("a", "ab"))`. Its `estimate` and `sd` are the mean and the standard deviation over all draws of
 #'   the fit, the same draws as those of the parameters. After a maximum the estimate is the value at the estimates and `sd` the
 #'   standard error by the delta method. The other columns of the engine stay empty for it.
@@ -154,8 +155,10 @@ summary.jaba_graph_fit <- function(object, pars = NULL, level = 0.95, ...) {
   g <- graph_of(object)
   made <- is_derived(g, pars)
   if (!any(made)) {
-    out <- NextMethod()
+    ask <- if (is.null(pars)) listed_pars(object)
+    out <- if (is.null(ask)) NextMethod() else NextMethod(pars = ask)
     if (!is.data.frame(out) || is.null(out$par)) return(out)
+    if (is.null(pars)) out <- leave_out(object, out, if (!is.null(ask)) colnames(object$draws))
     open <- if (is.null(pars)) derived_open(g)
     if (length(open) > 0L) {
       shown <- paste(c(utils::head(open, 5L), if (length(open) > 5L) "..."), collapse = ", ")

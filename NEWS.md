@@ -26,6 +26,13 @@
   `lower`, `upper` after every engine.
 - The rows of `predict(f, type = )` have the names of `coef()`: `L[1,2]`, where they were `L[1, 2]`, and the levels of a factor.
 - `fit_worlds(f, n = Inf)` gives all draws of a fit, in their order. An engine package needs the argument `n` for the lines above.
+- `gibbs()` and `nuts()` say at `fit()` when chains ended in different places: which chains are where, and the line that starts all of
+  them from a maximum. Before, the advice was to run longer, which does not help there.
+  A continuous variable that kept one value in a chain is named as one that did not move.
+- `loo::loo()` and `loo::waic()` also work after `nuts()` (with jaba.rcpp installed, for the models that `gibbs()` takes). After `ecm()` and `variational()` they stop and print the line to run.
+- `summary()` of a fit lists the same elements as `coef()`: variables marked `|> latent()` or in `integrate_out()` are left out, and a
+  line below the table names them. `summary(f, pars = "theta")` shows them.
+- `simulate()` says how to get new units when none are drawn again. `integrate_out(theta)` after `|> latent()` in the model names the line to delete.
 - **`summary()` of a fit is one table in all four engines.** It is a data frame whose first five columns are `par`, `estimate`, `sd`,
   `lower`, `upper`; the columns of the engine follow. `rbind(summary(f1)[1:5], summary(f2)[1:5])` puts two fits next to each other.
   `fit_table()` makes such a table for the author of an engine, and its `print()` shows the header lines above it.

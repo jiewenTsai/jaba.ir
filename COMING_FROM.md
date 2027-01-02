@@ -282,6 +282,10 @@ the model, one value per person.
 Result (0.6 s): `coef(f)["beta"]` 0.463, `confint(f, "beta")` (0.380, 0.546), `logLik(f)` -4605.918; mirt 0.463 and
 -4605.918.
 
+The standard error of `beta` is larger than the one mirt 1.47 prints with `SE.type = "Oakes"`: 0.048 against 0.036 in a check with
+one data set of 800 persons and 8 items. A numerical Hessian of the log-likelihood gave 0.048. The standard errors of the item
+parameters agree.
+
 ### Latent classes (poLCA) and DINA (GDINA)
 
 ```r
@@ -439,7 +443,8 @@ mean(rep >= stat(y))                                    # 0.55; observed 0.148, 
 ```
 
 After a sampler each data set uses one draw of the parameters, for the same groups (0.1 s). After
-`variational()` the group effects are drawn again, so the groups are new (p = 0.57, 1.3 s). The first
+`variational()` with `integrate_out(u)` the group effects are drawn again, so the groups are new (p = 0.57, 1.3 s). The graph
+decides this, not the method: a variable with `|> latent()` or `integrate_out()` is drawn again after every method. The first
 line that `simulate()` prints says which of the two it did.
 
 ### Priors and bounds
@@ -479,9 +484,9 @@ Seen (150 persons, 8 items): `bf[1]` 0.288 and `sd_t` 1.176 after `nuts()`, 0.28
 
 - **Random numbers in generated quantities.** A `<-` line has a value at every draw, but no block runs once per draw with
   random numbers. Use `simulate()` for replicated data.
-- **`loo` outside `gibbs()`.** `loo::loo(fg)` and `loo::waic(fg)` work after `gibbs()` (elpd_loo -373.6 here).
-  After `nuts()` and `variational()` they stop with `no applicable method for 'loo'`. There is no `log_lik` matrix to
-  extract.
+- **`loo` without draws of the posterior.** `loo::loo(f)` and `loo::waic(f)` work after `gibbs()` (elpd_loo -373.6 here) and after
+  `nuts()`, which needs jaba.rcpp for it and so a model that `gibbs()` takes (not with `lkj_corr()` or `tie()`). After `variational()` and `ecm()` they stop and print the `gibbs()` line. There is no
+  `log_lik` matrix to extract.
 - `logLik()`, `AIC()`, `anova()` need a maximum: `logLik(fn)` stops and names `ecm(objective = "ml")`.
 - Loops and `while`. Statements run over the rows of the data; an index column does what a loop does in Stan.
 - Sampler settings other than those of `?nuts` (`draws`, `warmup`, `chains`, `init`, `adapt_delta`, `max_treedepth`).

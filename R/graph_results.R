@@ -426,6 +426,30 @@ coef.jaba_graph_fit <- function(object, ...) {
   if (is.null(names(out))) out else out[not_integrated(object, names(out))]
 }
 
+# After a sampler only the listed columns are summarised, which saves the time for thousands of persons. NULL: nothing to choose
+listed_pars <- function(f) {
+  all <- colnames(f$draws)
+  keep <- not_integrated(f, all)
+  if (!is.null(all) && any(keep) && !all(keep)) all[keep]
+}
+
+# The table `out` without the variables that were integrated out, and a line that names them. all: the elements of the fit, when `out` has
+# only some of them
+leave_out <- function(f, out, all = NULL) {
+  if (is.null(out$par)) return(out)
+  hidden <- setdiff(all %||% out$par, out$par[not_integrated(f, out$par)])
+  if (length(hidden) == 0L) return(out)
+  var <- sub("\\[.*$", "", hidden)
+  lines <- vapply(unique(var), \(v) sprintf("`%s` (%d value%s) is not listed: %ssummary(f, pars = \"%s\").", v, sum(var == v), if (sum(var == v) == 1L) "" else "s",
+    if (fit_maximises(f)) "" else sprintf("predict(f, type = \"%s\"), or ", v), v), "", USE.NAMES = FALSE)
+  more <- attributes(out)
+  out <- out[!out$par %in% hidden, , drop = FALSE]
+  rownames(out) <- NULL
+  for (a in setdiff(names(more), c("names", "row.names", "class"))) attr(out, a) <- more[[a]]
+  attr(out, "note") <- c(attr(out, "note"), lines)
+  out
+}
+
 # The modes of laplace() are not parameters
 not_integrated <- function(f, names) {
   if (is.null(names)) return(TRUE)
@@ -524,6 +548,42 @@ bread.jaba_graph_fit <- function(x, ...) {
 need_ecm <- function(f, what) {
   if (method_of(f)$name == "ecm") return(invisible())
   graph_stop(sprintf("%s is not available after %s() yet.", what, method_of(f)$name), sprintf("fit(%s, ecm(objective = \"ml\"))", graph_code(graph_of(f)$actions)))
+}
+
+#' Leave-one-out cross-validation of a fit
+#'
+#' `loo::loo()` and `loo::waic()` need draws of the posterior: they work after `gibbs()` and after `nuts()`. Both are computed by
+#' jaba.rcpp, which integrates the latent variables of the persons out at every draw; its help page `jaba-loo` has the arguments. After
+#' `nuts()` the model must therefore be one that `gibbs()` takes.
+#'
+#' @param x A fit of [fit()][fit.jaba_graph].
+#' @param ... Arguments for jaba.rcpp, such as `type` and `n_draws`, and for the package loo.
+#' @return The objects of the package loo.
+#' @name loo.jaba_graph_fit
+#' @exportS3Method loo::loo
+loo.jaba_graph_fit <- function(x, ...) {
+  need_draws(x, "loo()")
+  NextMethod()
+}
+
+#' @rdname loo.jaba_graph_fit
+#' @exportS3Method loo::waic
+waic.jaba_graph_fit <- function(x, ...) {
+  need_draws(x, "waic()")
+  NextMethod()
+}
+
+need_draws <- function(f, what) {
+  name <- method_of(f)$name
+  if (!name %in% c("gibbs", "nuts")) {
+    graph_stop(sprintf("loo() and waic() are not available after %s().", name),
+      sprintf("loo::%s(fit(%s, gibbs()))", sub("()", "", what, fixed = TRUE), graph_code(graph_of(f)$actions)))
+  }
+  # Loading jaba.rcpp registers its methods
+  if (!requireNamespace("jaba.rcpp", quietly = TRUE)) {
+    graph_stop(sprintf("%s after %s() needs the package jaba.rcpp, which is not installed.", what, name),
+      more = "remotes::install_github(\"jiewenTsai/jaba.rcpp\") installs it.")
+  }
 }
 
 # Two fits must have the same objective and the same data before their AIC can be compared or a likelihood ratio test done

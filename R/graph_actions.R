@@ -128,6 +128,10 @@ graph_act <- function(g, do, vars, from = NULL, fit = NULL) {
       if (g$nodes[[v]]$op == "<-") "computed from others" else "observed"), call. = FALSE)
     done <- graph_treated(g)[v]
     # A cut is allowed before integrating out; nothing else can be repeated
+    mark <- g$nodes[[v]]$mark
+    if (identical(unname(done), "integrate_out") && do == "integrate_out" && !is.null(mark)) {
+      stop(sprintf("integrate_out(): `%s` is already integrated out by `|> %s()` in the model. Leave integrate_out(%s) out.", v, mark, v), call. = FALSE)
+    }
     if (!is.na(done)) stop(sprintf("%s(): `%s` is already %s", do, v, graph_verbs[[done]]), call. = FALSE)
   }
   if (do == "cut_from" && !isTRUE(g$nodes[[from]]$observed)) stop(sprintf("cut_from(): `%s` is not an observed variable of the model", from), call. = FALSE)

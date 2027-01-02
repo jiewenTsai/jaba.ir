@@ -41,7 +41,7 @@
 \item{parm, level}{As in \code{\link[stats:confint]{stats::confint()}}. \code{parm} can also name a variable that the model computes with \verb{<-}, for example
 \code{r <- cc / sqrt(cc^2 + v)}, together with parameters: its limits come from the draws, or from the delta method after a maximum.}
 
-\item{pars}{For \code{summary()}: variables (\code{"b"}), elements (\code{"b[2]"}), or variables of \verb{<-} lines; all parameters by default.}
+\item{pars}{For \code{summary()}: variables (\code{"b"}), elements (\code{"b[2]"}), or variables of \verb{<-} lines; by default all parameters that were not integrated out.}
 }
 \value{
 As the method of the engine.
@@ -62,4 +62,7 @@ it is the smallest one, so that all use the same.
 ask for it: \code{summary(f, pars = c("a", "ab"))}. Its \code{estimate} and \code{sd} are the mean and the standard deviation over all draws of
 the fit, the same draws as those of the parameters. After a maximum the estimate is the value at the estimates and \code{sd} the
 standard error by the delta method. The other columns of the engine stay empty for it.
+
+\code{summary()} lists the same elements as \code{coef()}, and a line below the table names the variables that are left out.
+\code{summary(f, pars = "theta")} shows them.
 }

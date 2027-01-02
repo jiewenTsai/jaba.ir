@@ -1,6 +1,6 @@
 Package: jaba.graph
 Title: Model Interface, Graph IR, and Transforms for jaba
-Version: 0.8.1
+Version: 0.8.2
 Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
 Description: Provides the embedded model DSL frontend, graph-level intermediate
     representation (IR), declaration-level static graph planning, and
@@ -17,6 +17,7 @@ Imports:
 Suggests:
     DiagrammeR,
     jsonlite,
+    loo,
     Matrix,
     mgcv,
     posterior,
