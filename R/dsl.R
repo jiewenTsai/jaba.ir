@@ -1407,8 +1407,8 @@ dsl_dist_args <- function(s, ctx, n, i, target_axis = NULL) {
     } else {
       rows <- dsl_rows(e, ctx$dims)
       if (rows != 1L && rows != n) {
-        stop(sprintf("jaba_model: argument %s of %s() for `%s` has length %d; it must have length 1 or %d", nm, s$dist,
-          s$name, rows, n), call. = FALSE)
+        stop(sprintf("jaba_model: argument %s of %s() for `%s` has length %d; %s", nm, s$dist, s$name, rows,
+          if (n == 1L) sprintf("`%s` is one number, so write dim = %d for one value each", s$name, rows) else sprintf("it must have length 1 or %d", n)), call. = FALSE)
       }
       out[[nm]] <- dsl_index(e, ctx$dims, n, i)
     }
