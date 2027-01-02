@@ -20,6 +20,8 @@ where `nuts()` gave 1.26 (sd 0.51). Take the warning at its word.
 
 A short rule: `ecm("ml")` or `variational(parameters = "point", prior = FALSE)` for what lavaan and mirt report;
 `variational()` for a posterior in seconds; `nuts()` to confirm it, and for anything the others refuse.
+When the answers read both a latent class and a continuous latent variable (mixture Rasch, growth mixture), take `variational()`:
+one start of `ecm()` took 38 s for a mixture Rasch model.
 
 ## What the engines refuse, and where to go instead
 

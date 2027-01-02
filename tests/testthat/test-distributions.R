@@ -47,3 +47,12 @@ test_that("a name that is always there cannot be registered again", {
     expect_error(register_distribution(nm, "s", log_prob = \(x, s) -x / s), "is built in")
   }
 })
+
+test_that("inv_wishart() with the matrix first says the order of the arguments", {
+  d <- list(y = rnorm(20), p = rep(1:10, 2), k = rep(1:2, each = 10), N = 10)
+  expect_error(jaba_graph(jaba_model({
+    Phi ~ inv_wishart(diag(2), 4)
+    f ~ multi_normal(c(0, 0), cov = Phi, dim = N) |> latent()
+    y ~ normal(f[p, k], 1) |> manifest()
+  }), d), "first the degrees of freedom")
+})

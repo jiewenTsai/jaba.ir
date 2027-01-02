@@ -1834,6 +1834,10 @@ dsl_dist_stmt <- function(s, ctx, iv) {
   if (out_type == "matrix") {
     if (s$kind == "obs") stop(sprintf("jaba_model: %s() is a prior; `%s` is in `data`", s$dist, s$name), call. = FALSE)
     if (!is.null(s$dim)) dsl_stop_matrices(s)
+    nu <- if (endsWith(s$dist, "wishart")) s$args$nu %||% s$args[[1L]]
+    if (is.name(nu) && length(dsl_dims_of(as.character(nu), ctx$dims)) > 1L) {
+      stop(sprintf("jaba_model: `%s` ~ %s(nu, Sigma): first the degrees of freedom, one number, then the scale matrix", s$name, s$dist), call. = FALSE)
+    }
     da <- dsl_dist_args(s, ctx, 1L, i)
     rng <- call(":", 1L, da$K)
     ctx$dims[[s$name]] <- c(da$K, da$K)
