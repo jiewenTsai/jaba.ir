@@ -21,7 +21,7 @@ fit_values(f, n = 1)
 \arguments{
 \item{f}{A fit.}
 
-\item{v}{Name of a variable.}
+\item{v}{Name of a latent variable, in quotes: \code{"theta"}.}
 
 \item{n}{Number of sets of values.}
 }

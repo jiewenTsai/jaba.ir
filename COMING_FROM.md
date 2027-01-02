@@ -47,8 +47,9 @@ f <- fit(jaba_graph(cfa3, d), ml)                       # 2.2 s
 | `lavPredict(fl)` | `predict(f, type = "eta")` | person 1, factor 1: -0.818 in both; rows are `eta[1, 1]`, `eta[2, 1]`, ... with `mean` and `sd` |
 
 Standard errors come from the observed information: `lam[2]` has 0.109, which lavaan gives with
-`information = "observed"` (its default, the expected information, gives 0.100). `confint()` after `ecm("ml")` is the
-Wald interval, (0.339, 0.768) for `lam[2]` as in lavaan. After `variational()` it is taken from 1000 draws, (0.352, 0.759).
+`information = "observed"` (its default, the expected information, gives 0.100). `confint()` is the
+Wald interval for `ml` and for `ecm("ml")`, (0.339, 0.768) for `lam[2]` as in lavaan. After `variational()` with its default, the
+posterior, it is taken from 1000 draws, (0.395, 0.856); the priors count there.
 
 ### Two groups, equal loadings: `cfa(mod, HS, group = "school", group.equal = "loadings")`
 
