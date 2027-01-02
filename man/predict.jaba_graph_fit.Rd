@@ -9,6 +9,8 @@
   newdata = NULL,
   type = "response",
   method = c("mean", "wle", "jeffreys", "map"),
+  at = list(),
+  level = 0.95,
   ...
 )
 }
@@ -23,12 +25,17 @@
 weighted likelihood estimate (\code{"wle"}), the mode under the Jeffreys prior (\code{"jeffreys"}), or the posterior mode
 (\code{"map"}). The last three need one latent variable with one value per person.}
 
+\item{at}{Named list of numbers for a curve: the values at which whole variables are held, like \code{list(theta = seq(-4, 4, 0.1))}.}
+
+\item{level}{The level of the interval of a curve.}
+
 \item{...}{Not used.}
 }
 \value{
 For \code{"response"} a vector, or a named list of them when the model has several observed variables. For a variable a
 data frame with one row per value: \code{mean} and \code{sd} (\code{estimate} and \code{se} for another \code{method}), or the probability of each
-class when it is a class (\code{p1}, \code{p2}, ...).
+class when it is a class (\code{p1}, \code{p2}, ...). When the data have labels (\code{\link[=jaba_data]{jaba_data()}}), the last column is \code{label}, for example the
+id of the person. With \code{at} a data frame with the columns of \code{at}, \code{mean}, \code{lower} and \code{upper}.
 }
 \description{
 \code{type = "response"} gives the expected value of every answer, averaged over the posterior of each person. The name of a
@@ -42,6 +49,20 @@ mean of the category numbers. An answer that is missing in the data also gets a 
 An observed variable that reads another observed variable is predicted given the observed value of that one. After \code{censor()}
 the prediction is the mean without the limits. With \verb{lower =} or \verb{upper =} it is the mean inside the bounds.
 
+\code{at} holds whole variables at chosen values and gives a curve of the expected answer with its interval, such as the
+characteristic curve of an item. Each number is one point: \code{at = list(theta = c(-1, 0, 1))} gives three. With several
+variables the first numbers belong together, then the second ones; \code{expand.grid()} gives all combinations. The rows of
+\code{newdata} say which item; with several rows there is one curve for each, and their columns are in the result. The interval
+holds the uncertainty of the parameters: quantiles over up to 400 draws, and the delta method after a maximum, for a
+\code{bernoulli()} answer on the logit scale. When the answer reads another variable of the person, give its value in \code{at} too.
+For a neural predictor after \code{variational()} use \code{predict_curve()} of jaba.torch: curves from draws of its weights are too wide.
+
+For a variable with two dimensions the rows go column by column, so \code{matrix(predict(f, type = "alpha")$mean, N)} is the
+table persons x attributes. For the probability of each attribute profile write the profile as one class:
+\code{w ~ dirichlet(rep(1, M))}, \verb{prof ~ categorical(w, dim = N) |> latent()}, and read the ideal answers from a data matrix,
+\code{E[prof[person], item]}. Then \code{predict(f, type = "prof")} has one column for each profile, \code{p1}, ..., \code{pM}. This model has a
+free probability for every profile, while \code{alpha ~ bernoulli(pa)} has independent attributes: the two are not the same model.
+
 \code{newdata} holds the columns that the model reads, for the persons and items of the fit. When an observed variable is read
 by another one, \code{newdata} needs its values too. For new persons use \code{\link[=simulate]{simulate()}}.
 }
@@ -50,5 +71,10 @@ by another one, \code{newdata} needs its values too. For new persons use \code{\
 f <- fit(g |> integrate_out(theta), ecm())
 predict(f, type = "theta")
 predict(f, newdata = list(person = c(1, 1), item = c(3, 4)))
+# The curve of item 3, with its 95\% interval
+icc <- predict(f, newdata = list(person = 1, item = 3), at = list(theta = seq(-4, 4, 0.1)))
+plot(mean ~ theta, icc, type = "l", ylim = c(0, 1))
+lines(lower ~ theta, icc, lty = 2)
+lines(upper ~ theta, icc, lty = 2)
 }
 }

@@ -35,6 +35,9 @@ tables of two fits can be put next to each other:
 \code{rbind(summary(f1)[1:5], summary(f2)[1:5])}.
 }
 \details{
+When the index columns of the data have labels, as those of \code{\link[=jaba_data]{jaba_data()}} do, the table also has the column \code{label}: the item
+or the person that \code{a[1]} stands for. It prints next to \code{par}, and is the last column of the data frame.
+
 \code{fit_table()} is for the authors of an engine: it checks the five columns and
 gives the data frame the class that prints the header lines above the table.
 }

@@ -832,6 +832,7 @@ dsl_eval_dim <- function(dim_expr, ctx, name) {
         name, dup_ax), call. = FALSE)
     }
     dims <- as.integer(vapply(val, \(cn) length(ctx$coords[[cn]]), integer(1)))
+    ctx$named_dims <- c(ctx$named_dims, val)
     return(list(dims = dims, dim_names = as.character(val)))
   }
   if (!is.numeric(val) || length(val) == 0L || anyNA(val) || any(val < 1) || any(val != floor(val))) {
@@ -860,6 +861,7 @@ dsl_eval_dim <- function(dim_expr, ctx, name) {
       }
     }
   }
+  ctx$named_dims <- c(ctx$named_dims, dim_names)
   list(dims = dims, dim_names = dim_names)
 }
 
@@ -965,12 +967,12 @@ dsl_index <- function(e, dims, n, i, in_red = FALSE) {
 # The integer codes of a factor follow the order of its levels (alphabetical by default), not necessarily the order of
 # appearance in the data, so the levels tell which item a[1] is; the back end uses these labels to call the elements
 # a[level]
-dsl_note_labels <- function(ctx, v, ax, lv) {
-  cur <- ctx$axis_labels[[v]] %||% list()
+dsl_note_labels <- function(ctx, v, ax, lv, slot = "axis_labels") {
+  cur <- ctx[[slot]][[v]] %||% list()
   key <- as.character(ax)
   old <- cur[[key]]
   cur[[key]] <- if (is.null(old) || identical(old, as.character(lv))) as.character(lv) else NA_character_
-  ctx$axis_labels[[v]] <- cur
+  ctx[[slot]][[v]] <- cur
   invisible(NULL)
 }
 
@@ -994,6 +996,28 @@ dsl_axis_labels <- function(ctx) {
     if (any(!vapply(lab, is.null, logical(1)))) out[[v]] <- lab
   }
   out
+}
+
+# The labels of the axes that keep their numbers: those of the index column (jaba_data()) or of coords. Labels that are the
+# numbers themselves say nothing. named: the axes whose labels are in the names of the elements
+dsl_column_labels <- function(ctx, named) {
+  for (r in ctx$coords_read) {
+    size <- ctx$dims[[r$var]][r$axis]
+    n <- length(ctx$coords[[r$name]])
+    if (!r$var %in% names(ctx$orig_data) && length(size) == 1L && !is.na(size) && n != size) {
+      stop(sprintf("jaba_graph(): `coords$%s` has %d labels, and `%s` has %d elements%s", r$name, n, r$var, size,
+        if (length(ctx$dims[[r$var]]) > 1L) sprintf(" in dimension %d", r$axis) else ""), call. = FALSE)
+    }
+  }
+  out <- lapply(stats::setNames(nm = names(ctx$column_labels)), \(v) {
+    d <- ctx$dims[[v]]
+    lapply(seq_along(d), \(a) {
+      l <- ctx$column_labels[[v]][[as.character(a)]]
+      if (length(l) == d[a] && !anyNA(l) && !anyDuplicated(l) && !identical(l, as.character(seq_along(l))) &&
+        (length(named[[v]]) < a || is.null(named[[v]][[a]]))) l
+    })
+  })
+  Filter(\(x) !all(vapply(x, is.null, NA)), out)
 }
 
 # Align the factor / character data vector at an index with the axis of coords (avoids permutation by an alphabetical
@@ -1042,6 +1066,11 @@ dsl_map_coord_idx <- function(e, ctx) {
               }
               dsl_note_labels(ctx, v, ax, levels(raw_col))
             }
+          } else {
+            # A column of numbers keeps them in the names; its labels go into a column of the tables
+            own <- ctx$coords[[nm]] %||% column_labels_of(raw_col)
+            if (!is.null(own)) dsl_note_labels(ctx, v, ax, own, "column_labels")
+            if (!is.null(ctx$coords[[nm]])) ctx$coords_read <- c(ctx$coords_read, list(list(var = v, axis = ax, name = nm)))
           }
         }
       } else {
@@ -2493,6 +2522,8 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   ctx$orig_data <- data
   ctx$mapped_coord_of <- list()
   ctx$axis_labels <- list()
+  ctx$column_labels <- list()
+  ctx$coords_read <- list()
   ctx$overrides <- list()
   ctx$dims <- lapply(data, \(x) as.integer(dim(x) %||% length(x)))
   ctx$dim_names <- list()
@@ -2784,6 +2815,13 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
       rules_out[[v_nm]] <- c(list(rule = m_nm), opts[[m_nm]][[v_nm]])
     }
   }
+  # Coords that nothing uses would be ignored without a word
+  used <- c(ctx$named_dims, unlist(ctx$dim_names), unlist(lapply(stmts, dsl_stmt_vars)))
+  if (length(coords) > 0L && !any(names(coords) %in% used)) {
+    stop(sprintf("jaba_graph(): `coords` has %s, and no variable names such a dimension. Write dim = c(%s = J)",
+      paste0("`", names(coords), "`", collapse = " and "), names(coords)[length(coords)]), call. = FALSE)
+  }
+  labels <- dsl_axis_labels(ctx)
   list(
     code = as.call(c(list(as.name("{")), out)),
     latent = if (length(latent) > 0L) latent,
@@ -2797,7 +2835,8 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
     ordered = ordered_out,
     coords = coords,
     dim_names = ctx$dim_names,
-    labels = dsl_axis_labels(ctx),
+    labels = labels,
+    column_labels = dsl_column_labels(ctx, labels),
     data = utils::modifyList(ctx$overrides, overrides)
   )
 }

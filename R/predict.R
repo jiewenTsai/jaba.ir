@@ -47,6 +47,20 @@ sim_means <- function(dist, v) {
 #' An observed variable that reads another observed variable is predicted given the observed value of that one. After `censor()`
 #' the prediction is the mean without the limits. With `lower =` or `upper =` it is the mean inside the bounds.
 #'
+#' `at` holds whole variables at chosen values and gives a curve of the expected answer with its interval, such as the
+#' characteristic curve of an item. Each number is one point: `at = list(theta = c(-1, 0, 1))` gives three. With several
+#' variables the first numbers belong together, then the second ones; `expand.grid()` gives all combinations. The rows of
+#' `newdata` say which item; with several rows there is one curve for each, and their columns are in the result. The interval
+#' holds the uncertainty of the parameters: quantiles over up to 400 draws, and the delta method after a maximum, for a
+#' `bernoulli()` answer on the logit scale. When the answer reads another variable of the person, give its value in `at` too.
+#' For a neural predictor after `variational()` use `predict_curve()` of jaba.torch: curves from draws of its weights are too wide.
+#'
+#' For a variable with two dimensions the rows go column by column, so `matrix(predict(f, type = "alpha")$mean, N)` is the
+#' table persons x attributes. For the probability of each attribute profile write the profile as one class:
+#' `w ~ dirichlet(rep(1, M))`, `prof ~ categorical(w, dim = N) |> latent()`, and read the ideal answers from a data matrix,
+#' `E[prof[person], item]`. Then `predict(f, type = "prof")` has one column for each profile, `p1`, ..., `pM`. This model has a
+#' free probability for every profile, while `alpha ~ bernoulli(pa)` has independent attributes: the two are not the same model.
+#'
 #' `newdata` holds the columns that the model reads, for the persons and items of the fit. When an observed variable is read
 #' by another one, `newdata` needs its values too. For new persons use [simulate()].
 #'
@@ -56,19 +70,29 @@ sim_means <- function(dist, v) {
 #' @param method Which score of a person `type = "theta"` gives after [fit()] with `ecm()`: the posterior mean (`"mean"`), Warm's
 #'   weighted likelihood estimate (`"wle"`), the mode under the Jeffreys prior (`"jeffreys"`), or the posterior mode
 #'   (`"map"`). The last three need one latent variable with one value per person.
+#' @param at Named list of numbers for a curve: the values at which whole variables are held, like `list(theta = seq(-4, 4, 0.1))`.
+#' @param level The level of the interval of a curve.
 #' @param ... Not used.
 #' @return For `"response"` a vector, or a named list of them when the model has several observed variables. For a variable a
 #'   data frame with one row per value: `mean` and `sd` (`estimate` and `se` for another `method`), or the probability of each
-#'   class when it is a class (`p1`, `p2`, ...).
+#'   class when it is a class (`p1`, `p2`, ...). When the data have labels ([jaba_data()]), the last column is `label`, for example the
+#'   id of the person. With `at` a data frame with the columns of `at`, `mean`, `lower` and `upper`.
 #' @examples
 #' \dontrun{
 #' f <- fit(g |> integrate_out(theta), ecm())
 #' predict(f, type = "theta")
 #' predict(f, newdata = list(person = c(1, 1), item = c(3, 4)))
+#' # The curve of item 3, with its 95% interval
+#' icc <- predict(f, newdata = list(person = 1, item = 3), at = list(theta = seq(-4, 4, 0.1)))
+#' plot(mean ~ theta, icc, type = "l", ylim = c(0, 1))
+#' lines(lower ~ theta, icc, lty = 2)
+#' lines(upper ~ theta, icc, lty = 2)
 #' }
 #' @export
-predict.jaba_graph_fit <- function(object, newdata = NULL, type = "response", method = c("mean", "wle", "jeffreys", "map"), ...) {
-  if (...length() > 0L) stop("predict(): only `newdata`, `type` and `method` can be given", call. = FALSE)
+predict.jaba_graph_fit <- function(object, newdata = NULL, type = "response", method = c("mean", "wle", "jeffreys", "map"), at = list(), level = 0.95, ...) {
+  if (...length() > 0L) stop("predict(): only `newdata`, `type`, `method`, `at` and `level` can be given", call. = FALSE)
+  if (length(at) == 0L && !missing(level)) stop("predict(): `level` is for a curve, predict(f, newdata = , at = )", call. = FALSE)
+  if (length(at) > 0L && !identical(type, "response")) stop("predict(): `at` is for the expected answers; leave `type` out", call. = FALSE)
   method <- match.arg(method)
   g <- graph_of(object)
   sim_check(object, "predict()", profiled = type != "response" || !is.null(newdata))
@@ -82,12 +106,11 @@ predict.jaba_graph_fit <- function(object, newdata = NULL, type = "response", me
     if (is.null(scores)) {
       stop(sprintf("predict(): method = \"%s\" needs a variable with one value for each person that ecm() integrated out", method), call. = FALSE)
     }
-    return(data.frame(scores, row.names = predict_names(graph_ir(g), type, nrow(scores))))
+    return(predict_rows(object, graph_ir(g), type, scores))
   }
-  worlds <- fit_worlds(object)
+  if (length(at) > 0L) return(predict_at(object, newdata, at, level))
   if (!is.null(newdata)) g <- predict_graph(g, newdata)
   ir <- graph_ir(g)
-  plan <- sim_plan(ir)
   given <- intersect(graph_unknown(graph_of(object)), names(g$nodes))
   out <- if (type == "response") unlist(lapply(Filter(\(x) isTRUE(x$observed), g$nodes), `[[`, "vars"), use.names = FALSE) else type
   # Variables integrated out before sampling: the engine directly records the mean and standard deviation of each person
@@ -96,31 +119,25 @@ predict.jaba_graph_fit <- function(object, newdata = NULL, type = "response", me
     if (!is.data.frame(scores) && is.list(scores) && all(c("mean", "sd") %in% names(scores))) {
       scores <- data.frame(mean = as.numeric(scores$mean), sd = as.numeric(scores$sd))
     }
-    return(data.frame(scores, row.names = predict_names(ir, type, nrow(scores))))
+    return(predict_rows(object, ir, type, data.frame(scores)))
   }
-  lost <- setdiff(given, names(worlds$values(1L)))
+  # The latent variables are needed only when the result reads them
+  reads <- if (type == "response") given else intersect(given, c(type, graph_roots(g, g$nodes[[type]]$rhs)))
+  worlds <- fit_sets(object, latent = any(reads %in% graph_with(g, "integrate_out")))
+  lost <- setdiff(reads, names(worlds$values(1L)))
   if (length(lost) > 0L) {
     graph_stop(sprintf("predict() needs draws of `%s`, and it was integrated out before the draws.", lost[1L]), graph_without(object, lost, "predict(%s)"))
   }
-  seen <- unlist(lapply(Filter(\(x) isTRUE(x$observed), g$nodes), `[[`, "vars"), use.names = FALSE)
   # The values come directly from the fit, without computing along the graph
   direct <- type %in% given
-  # A variable of the model does not read the outcomes, so their rows are not computed
-  if (type != "response") plan$groups <- Filter(\(r) !ir$decls[[ir$row_decl[r[1L]]]]$target %in% seen, plan$groups)
-  table <- if (type == "response") sim_means else \(dist, v) list(run = \(n, a) rep(NA_real_, n), whole = FALSE)
-  at <- \(s) {
-    now <- worlds$values(s)
-    if (direct) return(now[out])
-    values <- ir$values
-    for (v in given) values[[v]][] <- as.numeric(now[[v]])
-    sim_once(ir, plan, values, given, g$model$env %||% baseenv(), table, keep = seen)[out]
-  }
-  first <- at(1L)
-  if (direct && g$nodes[[type]]$dist %in% c("categorical", "markov")) return(predict_classes(g, type, worlds))
+  compute <- if (!direct) fit_eval(object, g, out, response = type == "response")
+  one <- \(s) if (direct) worlds$values(s)[out] else compute(worlds$values(s))
+  first <- one(1L)
+  if (direct && g$nodes[[type]]$dist %in% c("categorical", "markov")) return(predict_rows(object, ir, type, predict_classes(g, type, worlds)))
   weight <- lapply(stats::setNames(nm = out), \(v) predict_weight(ir, v, worlds))
   total <- square <- lapply(first, \(x) x * 0)
   for (s in seq_len(worlds$n)) {
-    now <- if (s == 1L) first else at(s)
+    now <- if (s == 1L) first else one(s)
     for (v in out) {
       w <- if (is.matrix(weight[[v]])) weight[[v]][, s] else weight[[v]][s]
       total[[v]] <- total[[v]] + w * now[[v]]
@@ -131,7 +148,7 @@ predict.jaba_graph_fit <- function(object, newdata = NULL, type = "response", me
   m <- total[[1L]]
   sd <- sqrt(pmax(square[[1L]] - m^2, 0))
   moves <- if (fit_maximises(object)) any(c(type, graph_all_roots(g, type)) %in% graph_with(g, "integrate_out")) && !is.null(dim(weight[[1L]])) else TRUE
-  data.frame(mean = as.vector(m), sd = if (moves) as.vector(sd) else NA_real_, row.names = predict_names(ir, type, length(m)))
+  predict_rows(object, ir, type, data.frame(mean = as.vector(m), sd = if (moves) as.vector(sd) else NA_real_))
 }
 
 # The mean of a categorical variable has no meaning; give the probability of each class
@@ -145,13 +162,17 @@ predict_classes <- function(g, v, worlds) {
     p[at] <- p[at] + if (is.matrix(weight)) weight[, s] else weight[s]
   }
   colnames(p) <- paste0("p", seq_len(ncol(p)))
-  data.frame(p, row.names = predict_names(graph_ir(g), v, length(first)))
+  data.frame(p)
 }
 
-predict_names <- function(ir, v, n) {
-  d <- ir$vars[[v]]$dims
-  if (n == 1L) return(v)
-  sprintf("%s[%s]", v, if (length(d) > 1L) apply(arrayInd(seq_len(n), d), 1L, paste, collapse = ", ") else seq_len(n))
+# The names of the elements of v, as in coef()
+predict_names <- function(g, ir, v, n) if (n == 1L) v else one_name(g, ir_elem_names(ir, v, seq_len(n)))
+
+# One row for each element: its name, and the label of the person or item when the data have labels
+predict_rows <- function(f, ir, v, x) {
+  rownames(x) <- predict_names(graph_of(f), ir, v, nrow(x))
+  x$label <- graph_labels(graph_of(f), rownames(x))
+  x
 }
 
 # Which person's weights each value uses. For sampling they are the same for everybody. For ecm() this is read from the
@@ -195,31 +216,40 @@ graph_axis <- function(g, v, col) {
   unique(hit)
 }
 
-# Put in the new rows. The sizes (N, J) and the numbers of persons and items stay as before
-predict_graph <- function(g, newdata) {
-  if (!is.list(newdata) || is.null(names(newdata))) stop("predict(): `newdata` must be a data frame or a list with names", call. = FALSE)
+# The columns of the data that have one value for each answer and are read as they are
+predict_columns <- function(g) {
   seen <- unlist(lapply(Filter(\(x) isTRUE(x$observed), g$nodes), `[[`, "vars"), use.names = FALSE)
   n <- unique(lengths(g$data[seen]))
   if (length(n) != 1L || any(vapply(g$data[seen], \(y) length(dim(y)) > 1L, NA))) {
     stop("predict(): `newdata` needs a model in which all observed variables have the same rows", call. = FALSE)
   }
   reads <- unique(unlist(lapply(g$nodes, \(x) c(all.vars(x$rhs), all.vars(x$lhs)))))
+  bare <- unique(unlist(lapply(predict_reads(g), \(r) if (length(r$index) == 0L) r$var)))
+  by_row <- setdiff(intersect(names(Filter(\(x) NROW(x) == n, g$data)), intersect(reads, bare)), seen)
+  # Observed variables that other nodes read need new values
+  c(by_row, intersect(seen, unlist(lapply(g$nodes, \(x) vapply(x$reads, `[[`, "", "var")))))
+}
+
+# Where the statements read the data
+predict_reads <- function(g) {
+  unlist(unlist(lapply(g$nodes, \(x) lapply(c(x$lhs, x$rhs), graph_reads, names(g$data))), recursive = FALSE), recursive = FALSE)
+}
+
+# Put in the new rows. The sizes (N, J) and the numbers of persons and items stay as before
+predict_graph <- function(g, newdata) {
+  if (!is.list(newdata) || is.null(names(newdata))) stop("predict(): `newdata` must be a data frame or a list with names", call. = FALSE)
+  seen <- unlist(lapply(Filter(\(x) isTRUE(x$observed), g$nodes), `[[`, "vars"), use.names = FALSE)
   # Columns with one value per row are read directly (x). Those read with an index (x[person]) have one value per person or
   # per item and stay as in the fit
-  cols <- unlist(lapply(g$nodes, \(x) lapply(c(x$lhs, x$rhs), graph_reads, names(g$data))), recursive = FALSE)
-  cols <- unlist(cols, recursive = FALSE)
-  bare <- unique(unlist(lapply(cols, \(r) if (length(r$index) == 0L) r$var)))
-  by_row <- setdiff(intersect(names(Filter(\(x) NROW(x) == n, g$data)), intersect(reads, bare)), seen)
-  for (r in cols) if (!r$var %in% c(by_row, seen) && length(r$cols) > 0L && !is.null(newdata[[r$var]]) &&
+  by_row <- predict_columns(g)
+  for (r in predict_reads(g)) if (!r$var %in% c(by_row, seen) && length(r$cols) > 0L && !is.null(newdata[[r$var]]) &&
     !isTRUE(all.equal(as.vector(newdata[[r$var]]), as.vector(g$data[[r$var]])))) {
     stop(sprintf("predict(): the model reads `%s` with the index %s, so it has the values of the fit. Leave it out of `newdata`", r$var, r$cols[1L]), call. = FALSE)
   }
-  # Observed variables that other nodes read need new values
-  read <- intersect(seen, unlist(lapply(g$nodes, \(x) vapply(x$reads, `[[`, "", "var"))))
+  read <- intersect(by_row, seen)
   for (v in read) if (is.null(newdata[[v]]) || anyNA(newdata[[v]])) {
     stop(sprintf("predict(): `newdata` needs the values of `%s`, because another variable of the model reads it", v), call. = FALSE)
   }
-  by_row <- c(by_row, read)
   lost <- setdiff(by_row, names(newdata))
   if (length(lost) > 0L) stop(sprintf("predict(): `newdata` has no column `%s`, which the model reads for every row", lost[1L]), call. = FALSE)
   m <- unique(vapply(newdata[by_row], NROW, 1L))
@@ -280,15 +310,15 @@ fit_scores.default <- function(f, v, method = "mean") NULL
 #' @details `fit_worlds()` gives the fit as sets of values of all variables: a list with `n`, the function `values(s)` for
 #'   set `s`, and `weight`, a matrix with one row per person and one column per set, or `NULL` when all sets have the same
 #'   weight for everybody. `unit` is a named list: for every variable that was integrated out, the row of `weight` that each of
-#'   its elements uses.
+#'   its elements uses. `fit_worlds(f, n = Inf)` gives all draws in their order; without `n` the engine takes a part of them.
 #' @export
-fit_worlds <- function(f) UseMethod("fit_worlds")
+fit_worlds <- function(f, n = NULL) UseMethod("fit_worlds")
 
 #' @exportS3Method
-fit_worlds.jaba_graph_fit <- function(f) NextMethod()
+fit_worlds.jaba_graph_fit <- function(f, n = NULL) NextMethod()
 
 #' @exportS3Method
-fit_worlds.default <- function(f) {
+fit_worlds.default <- function(f, n = NULL) {
   g <- graph_of(f)
   m <- method_of(f)
   graph_stop(sprintf("predict(), person_fit() and reliability() are not available after %s() yet.", m$name),

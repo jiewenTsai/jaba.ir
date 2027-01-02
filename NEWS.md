@@ -1,5 +1,17 @@
 # jaba.graph (development version)
 
+- **The names of items and persons stand beside the numbers.** `summary()` and `predict(f, type = "theta")` have a last column `label` when
+  the data have names: `a[1]  Item.2`. It prints next to `par`. `jaba_data()` puts the ids on its index columns, so they stay after
+  `c(jaba_data(Y), list(grp = grp))`; `coords = list(item = )` gives them too. Names, `coef()`, `vcov()` and `confint()` do not change. Printing long
+  data shows how the items were numbered. `coords` that nothing in the model uses, or of the wrong length, stop with a message; they were ignored.
+  An index column that you number again loses its labels.
+- **A quantity of a `<-` line is a row of `summary()`:** `summary(f, pars = c("a", "ab"))` gives its estimate, sd and limits after every
+  engine, from all draws or by the delta method. `confint(f, c("a", "ab"))` takes both in one call, and `confint(f, "ab")` works after
+  `ecm()` when an index is a factor. `posterior::as_draws(f, pars = "ab")` computes it at every draw.
+- **Curves with an interval:** `predict(f, newdata = list(person = 1, item = 3), at = list(theta = seq(-4, 4, 0.1)))` gives `theta`, `mean`,
+  `lower`, `upper` after every engine.
+- The rows of `predict(f, type = )` have the names of `coef()`: `L[1,2]`, where they were `L[1, 2]`, and the levels of a factor.
+- `fit_worlds(f, n = Inf)` gives all draws of a fit, in their order. An engine package needs the argument `n` for the lines above.
 - **`summary()` of a fit is one table in all four engines.** It is a data frame whose first five columns are `par`, `estimate`, `sd`,
   `lower`, `upper`; the columns of the engine follow. `rbind(summary(f1)[1:5], summary(f2)[1:5])` puts two fits next to each other.
   `fit_table()` makes such a table for the author of an engine, and its `print()` shows the header lines above it.

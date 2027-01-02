@@ -4,6 +4,7 @@
 \alias{fit_layers}
 \alias{fit_scores}
 \alias{fit_worlds}
+\alias{curve_code}
 \alias{fit_values}
 \title{Values of a fit, for the packages of the engines}
 \usage{
@@ -11,7 +12,9 @@ fit_layers(f)
 
 fit_scores(f, v, method = "mean")
 
-fit_worlds(f)
+fit_worlds(f, n = NULL)
+
+curve_code(g)
 
 fit_values(f, n = 1)
 }
@@ -39,6 +42,8 @@ draws of \code{v}, and \code{NULL} otherwise. For another \code{method} of \code
 \code{fit_worlds()} gives the fit as sets of values of all variables: a list with \code{n}, the function \code{values(s)} for
 set \code{s}, and \code{weight}, a matrix with one row per person and one column per set, or \code{NULL} when all sets have the same
 weight for everybody. \code{unit} is a named list: for every variable that was integrated out, the row of \code{weight} that each of
-its elements uses.
+its elements uses. \code{fit_worlds(f, n = Inf)} gives all draws in their order; without \code{n} the engine takes a part of them.
+
+\code{curve_code()} is the line that gives a curve of the expected answers after a fit of \code{g}, for messages.
 }
 \keyword{internal}

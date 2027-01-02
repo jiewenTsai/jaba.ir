@@ -85,7 +85,7 @@ Cholesky form above.
 
 ### A defined parameter: `ab := a*b`
 
-`:=` is a `<-` line in the model; `confint()` takes its name. Regressions among factors are their prior means
+`:=` is a `<-` line in the model; `summary(f, pars = "ab")` and `confint(f, "ab")` take its name. Regressions among factors are their prior means
 (`PoliticalDemocracy`, 75 countries, 11 indicators, `k` is the factor of each item):
 
 ```r
@@ -183,10 +183,24 @@ dl <- jaba_data(L$r, person = L$pid, item = L$it)       # L: one row per answer,
 fl <- fit(jaba_graph(m2pl, dl), ecm("ml"))
 ```
 
-Persons and items are numbered **in the order in which they first appear** in the rows, not in alphabetical order. With
-shuffled rows `attr(dl, "coords")$item` was `"Item.2" "Item.5" "Item.3" "Item.1" "Item.4"`: so `a[1]` is the slope of
-Item.2 (1.081), and `theta[1]` belongs to `attr(dl, "coords")$person[1]`, here `"p17"`. The fit is the same
-(`logLik` -2658.805). `coef()` and `predict()` keep the numbers; look the labels up in `coords`. A missing answer is left
+Text ids are numbered **in the order in which they first appear** in the rows, not in alphabetical order; numeric ids are
+sorted. `print(dl)` shows it: `items: 1 = Item.2, 2 = Item.5, 3 = Item.3, 4 = Item.1, 5 = Item.4`. The names keep the
+numbers, and the column `label` of `summary()` and `predict()` says who they are:
+
+```
+> summary(fl, "a")
+par   label   estimate     sd  lower  upper  z  p
+a[1]  Item.2     1.081  0.169  0.796  1.468
+a[2]  Item.5     0.736  0.151  0.492  1.100
+...
+> head(predict(fl, type = "theta"), 2)
+               mean        sd label
+theta[1] -1.5272581 0.6736275   p17
+theta[2]  0.7271847 0.8009332  p775
+```
+
+The fit is the same (`logLik` -2658.805). For names with labels, `a[Item.2]`, write `dim = c(item = J)` and
+`jaba_graph(m, dl, coords = attr(dl, "coords"))`, or make the column a factor. A missing answer is left
 out (`jaba_data: 500 missing response(s) omitted.`), which gave -2403.224 where mirt gave -2403.223.
 
 ### 3PL: `mirt(Y, 1, "3PL")`
@@ -285,14 +299,33 @@ Fit both with `ecm("ml")`. Ten starting points are tried, and the print says how
 (900 persons, 8 items; 1.3 s): `logLik` -3633.179 as poLCA, class sizes 0.301, 0.400, 0.299;
 `predict(f, type = "cls")` has the class probabilities `p1`, `p2`, `p3` of each person. DINA (`sim10GDINA`, 1000 persons,
 10 items, 3 attributes; 40 s): `logLik` -6090.631 (GDINA -6090.635), `g[1]` 0.016 and `s[1]` 0.261 (GDINA 0.021 and
-0.260); `predict(f, type = "alpha")` has the probability of mastery in `mean`, one row per person and attribute.
+0.260); `predict(f, type = "alpha")` has the probability of mastery in `mean`, one row per person and attribute. The rows
+go column by column, so `matrix(predict(f, type = "alpha")$mean, N)` is the table persons x attributes.
+
+For the probability of each attribute profile write the profile as one class: `w ~ dirichlet(rep(1, M))`,
+`prof ~ categorical(w, dim = N) |> latent()`, and read the ideal answers from a data matrix, `E[prof[person], item]`, in the
+place of `mastery`. Then `predict(f, type = "prof")` has one column per profile, `p1`, ..., `pM`. This model has a free
+probability for every profile, while `alpha ~ bernoulli(pa)` has independent attributes: they are not the same model.
+
+### Item curves: `plot(mm, type = "trace")`, `itemplot()`
+
+```r
+icc <- predict(f, newdata = list(person = 1, item = 3), at = list(theta = c(-2, 0, 2)))   # f: the 2PL above
+```
+
+```
+  theta      mean      lower     upper
+1    -2 0.1666260 0.07240039 0.3387044
+2     0 0.8587805 0.80277950 0.9008440
+3     2 0.9946224 0.97355885 0.9989248
+```
+
+`at` holds a whole variable at each number, and the interval is that of the item parameters. With
+`theta = seq(-4, 4, 0.1)`, `plot(mean ~ theta, icc, type = "l")` draws the curve. It works after every method.
 
 ### What is absent
 
 - Item fit statistics (S-X2, infit and outfit) and `itemfit()`. There is `person_fit()`.
-- An ICC plot for point fits: `predict_curve()` stops with `use variational(parameters = "normal")`. For a point fit
-  compute the curve from `coef(f)`; after `variational()` with its default, `predict_curve(f, theta = seq(-4, 4, 0.1))`
-  gives `prob_mean`, `prob_lower`, `prob_upper`.
 - `mirt.model()` syntax, `itemtype =` names, M2 and other limited-information fit statistics.
 
 ## From Stan / JAGS / PyMC
@@ -349,7 +382,7 @@ model {
 | `transformed parameters` | a `<-` line. |
 | `model` | the `~` lines. Data have `\|> manifest()`. No loops: a column of the data used as an index (`u[grp]`) runs over the rows. |
 | `target += ...` | `y ~ loglik(expression) \|> manifest()`: the expression is the log density of each row. |
-| `generated quantities` | a `<-` line, read with `confint(f, "odds")`. See "What is absent". |
+| `generated quantities` | a `<-` line, read with `summary(f, pars = "odds")`; its draws: `posterior::as_draws(f, pars = "odds")`. |
 | `ordered[K]`, `simplex[K]`, `corr_matrix[K]` | `\|> ordered()`, `dirichlet()`, `lkj_corr(eta, dim = K)`. |
 | the program itself | `cat(stan_code(g))`; `attr(stan_code(g), "data")` is its data list, for cmdstanr. |
 
@@ -376,13 +409,19 @@ integrated out; `predict(fv, type = "u")` gives its means and SDs.
 
 ### A derived quantity
 
-`confint(f, "odds")` works after every engine: (1.774, 2.610) after `nuts()`, (1.740, 2.608) after `gibbs()`,
-(1.735, 2.515) after `variational()`. Ask for `<-` variables and parameters in separate calls. The draws do not hold
-`odds` (`subset_draws(dn, variable = "odds")` stops: `missing in the draws object`). Compute it from the draws:
+`summary(f, pars = "odds")` and `confint(f, "odds")` work after every engine, alone or with parameters: (1.768, 2.599)
+after `nuts()`, (1.762, 2.588) after `gibbs()`, (1.756, 2.566) after `variational()`. They use all draws, the same as the
+parameters in the table:
 
-```r
-dn <- posterior::mutate_variables(dn, odds = exp(beta))   # mean 2.14, q5 1.82, q95 2.51
 ```
+> summary(fn, pars = c("beta", "odds"))
+  par estimate      sd  lower  upper median   rhat ess_bulk ess_tail
+ beta   0.7556 0.09743 0.5699 0.9551 0.7521 0.9995     3087     1491
+ odds   2.1391 0.21035 1.7680 2.5989     NA     NA       NA       NA
+```
+
+`posterior::as_draws(fn, pars = c("beta", "odds"))` computes `odds` at every draw: mean 2.14, q5 1.82, q95 2.51. A quantity
+that is not in the model comes from `posterior::mutate_variables(dn, odds = exp(beta))`.
 
 ### A predictive check with `simulate()`
 
@@ -433,8 +472,8 @@ Seen (150 persons, 8 items): `bf[1]` 0.288 and `sd_t` 1.176 after `nuts()`, 0.28
 
 ### What is absent
 
-- **Generated quantities per draw.** A `<-` line is not stored in the draws, and there is no block that runs once per
-  draw with random numbers. Use `confint()`, `posterior::mutate_variables()`, and `simulate()` for replicated data.
+- **Random numbers in generated quantities.** A `<-` line has a value at every draw, but no block runs once per draw with
+  random numbers. Use `simulate()` for replicated data.
 - **`loo` outside `gibbs()`.** `loo::loo(fg)` and `loo::waic(fg)` work after `gibbs()` (elpd_loo -373.6 here).
   After `nuts()` and `variational()` they stop with `no applicable method for 'loo'`. There is no `log_lik` matrix to
   extract.

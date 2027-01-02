@@ -4,10 +4,13 @@
 \alias{as_draws.jaba_graph_fit}
 \title{Draws of a fit for the package posterior}
 \usage{
-\method{as_draws}{jaba_graph_fit}(x, ...)
+\method{as_draws}{jaba_graph_fit}(x, pars = NULL, ...)
 }
 \arguments{
 \item{x}{A fit of \link[=fit.jaba_graph]{fit()}.}
+
+\item{pars}{Variables (\code{"b"}), elements (\code{"b[2]"}), or variables of \verb{<-} lines, which are computed at every draw; all parameters
+by default.}
 
 \item{...}{Not used.}
 }

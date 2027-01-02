@@ -12,6 +12,9 @@ fit_table_names <- c("par", "estimate", "sd", "lower", "upper")
 #' tables of two fits can be put next to each other:
 #' `rbind(summary(f1)[1:5], summary(f2)[1:5])`.
 #'
+#' When the index columns of the data have labels, as those of [jaba_data()] do, the table also has the column `label`: the item
+#' or the person that `a[1]` stands for. It prints next to `par`, and is the last column of the data frame.
+#'
 #' `fit_table()` is for the authors of an engine: it checks the five columns and
 #' gives the data frame the class that prints the header lines above the table.
 #'
@@ -41,7 +44,11 @@ fit_table <- function(x, header = NULL) {
 print.jaba_fit_table <- function(x, digits = 4L, n = Inf, ...) {
   if (!is.null(attr(x, "header"))) cat(attr(x, "header"), sep = "\n")
   shown <- seq_len(min(nrow(x), n))
-  print.data.frame(x[shown, , drop = FALSE], digits = digits, row.names = FALSE)
+  print.data.frame(x[shown, label_second(names(x)), drop = FALSE], digits = digits, row.names = FALSE)
   if (nrow(x) > length(shown)) cat(sprintf("... %d more rows, print(x, n = Inf) shows them\n", nrow(x) - length(shown)))
+  if (!is.null(attr(x, "note"))) cat(attr(x, "note"), sep = "\n")
   invisible(x)
 }
+
+# The column of labels prints next to the names
+label_second <- function(columns) order(columns != "par", columns != "label")
