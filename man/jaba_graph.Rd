@@ -26,7 +26,8 @@ jaba_graph(model, data, coords = NULL)
 
 \item{data}{Named list of data.}
 
-\item{coords}{Optional named list of coordinate labels, as in \code{\link[=dsl_translate]{dsl_translate()}}.}
+\item{coords}{Optional named list of labels. The names are those of dimensions, \code{dim = c(item = J)}, and the elements are then
+called \code{a[Item.2]}; or those of index columns, and the labels then stand in the column \code{label} of the results.}
 
 \item{x}{A graph from \code{jaba_graph()}.}
 

@@ -16,9 +16,10 @@
 #' `log_time`, and index it with `person_t` and `item_t`. A column made with `c()` and added to the list is matched to the
 #' wrong responses, and nothing can notice it.
 #'
-#' In a long table numeric identifiers are numbered from small to large, and text identifiers and factors in the order in which they first
-#' appear in the rows (the levels of a factor are not used). In a wide table items are numbered by column. `attr(x, "coords")$item` gives
-#' the names in that order: `a[1]` belongs to its first element.
+#' Persons and items are numbered: in wide data by their rows and columns, in long data text ids in the order in which they
+#' first appear (the levels of a factor are not used) and numeric ids in increasing order. The index columns keep the ids, and `summary()` and `predict()` show them in
+#' the column `label` next to `a[1]`. To have the names in the results themselves, `a[Item.2]`, make the column a factor:
+#' `d$item <- factor(d$item, labels = attr(d, "items"))`.
 #'
 #' @param resp Item responses. For wide data: an `N x J` numeric/logical matrix
 #'   or data frame, or a character vector of column names in `data`. For long
@@ -86,6 +87,7 @@ jaba_data <- function(resp, time = NULL, log_time = NULL, cov = NULL, id = NULL,
     x
   }
 
+  named <- TRUE  # do the items have names of the user?
   if (is.null(person)) {
     # Wide format: N x J matrix
     Y <- grab_mat(resp, "resp")
@@ -95,6 +97,7 @@ jaba_data <- function(resp, time = NULL, log_time = NULL, cov = NULL, id = NULL,
     items <- colnames(Y)
     if (is.null(items) || any(!nzchar(items)) || anyDuplicated(items)) {
       items <- paste0("item", seq_len(J))
+      named <- FALSE
     }
     ids <- if (!is.null(id)) as.character(grab_col(id, "id")) else rownames(Y)
     if (!is.null(id) && (anyNA(ids) || anyDuplicated(ids))) {
@@ -248,12 +251,28 @@ jaba_data <- function(resp, time = NULL, log_time = NULL, cov = NULL, id = NULL,
     message("jaba_data: ", paste(parts, collapse = "; "), ".")
   }
 
+  # The ids travel on the index columns, so that they stay when other data are added with c()
+  for (v in intersect(c("person", "person_t"), names(out))) out[[v]] <- label_column(out[[v]], ids)
+  if (named) for (v in intersect(c("item", "item_t"), names(out))) out[[v]] <- label_column(out[[v]], items)
+
   attr(out, "id") <- ids
   attr(out, "items") <- items
   attr(out, "coords") <- list(person = ids, item = items)
   attr(out, "n_missing") <- c(y = as.integer(n_miss_y), time = as.integer(n_miss_t), empty_persons = as.integer(n_empty))
+  # In long data the order of the items is not that of a wide table
+  attr(out, "long") <- if (!is.null(person) && !identical(items, as.character(seq_len(J)))) TRUE
   class(out) <- c("jaba_data", "list")
   out
+}
+
+# Arithmetic keeps attributes, so d$J + 1 - d$item would carry the labels of the old numbers. first: where each number stands
+# first in the column; when the numbers there are others now, the labels do not count any more
+label_column <- function(x, labels) structure(x, labels = labels, first = match(seq_along(labels), x))
+
+column_labels_of <- function(x) {
+  l <- attr(x, "labels", exact = TRUE)
+  first <- attr(x, "first", exact = TRUE)
+  if (is.character(l) && length(first) == length(l) && identical(match(seq_along(l), x), first)) l
 }
 
 #' @export
@@ -262,6 +281,11 @@ print.jaba_data <- function(x, ...) {
   if (!is.null(x$lt)) cat(sprintf(", %d response times", length(x$lt)))
   if (!is.null(x$X)) cat(sprintf(", %d covariate(s)", x$P))
   cat("\n")
+  items <- attr(x, "items")
+  if (isTRUE(attr(x, "long"))) {
+    shown <- seq_len(min(length(items), 6L))
+    cat(sprintf("  items: %s%s\n", paste(shown, "=", items[shown], collapse = ", "), if (length(items) > 6L) ", ..." else ""))
+  }
   nm <- attr(x, "n_missing")
   if (!is.null(nm) && any(nm > 0L)) {
     cat(sprintf("  Omitted: %d NA responses, %d NA times, %d empty persons\n", nm[["y"]], nm[["time"]], nm[["empty_persons"]]))

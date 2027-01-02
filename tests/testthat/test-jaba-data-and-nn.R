@@ -41,8 +41,8 @@ test_that("jaba_data() converts wide binary, ordinal, continuous + missing + RT 
   )
   d_long <- jaba_data("ans", person = "pid", item = "iid", data = df_long, response_type = "binary", quiet = TRUE)
   expect_identical(d_long$y, d_wide$y)
-  expect_identical(d_long$person, d_wide$person)
-  expect_identical(d_long$item, d_wide$item)
+  expect_identical(as.vector(d_long$person), as.vector(d_wide$person))
+  expect_identical(as.vector(d_long$item), as.vector(d_wide$item))
 })
 
 test_that("nn_monotone(), nn_mlp(), and softplus() compile cleanly in jaba_model() and export to GLLVAM spec", {

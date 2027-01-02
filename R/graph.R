@@ -17,7 +17,8 @@
 #'
 #' @param model A model from [jaba_model()].
 #' @param data Named list of data.
-#' @param coords Optional named list of coordinate labels, as in [dsl_translate()].
+#' @param coords Optional named list of labels. The names are those of dimensions, `dim = c(item = J)`, and the elements are then
+#'   called `a[Item.2]`; or those of index columns, and the labels then stand in the column `label` of the results.
 #' @return An object of class `jaba_graph`.
 #' @examples
 #' rasch <- jaba_model({

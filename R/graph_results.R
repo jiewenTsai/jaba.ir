@@ -19,7 +19,7 @@ graph_fit_result <- function(fit, g, method) {
 #' @param ... More fits, or arguments for the method of the engine.
 #' @param k Penalty for each parameter.
 #' @param parm,level As in [stats::confint()]. `parm` can also name a variable that the model computes with `<-`, for example
-#'   `r <- cc / sqrt(cc^2 + v)`: its limits come from the draws, or from the delta method after a maximum.
+#'   `r <- cc / sqrt(cc^2 + v)`, together with parameters: its limits come from the draws, or from the delta method after a maximum.
 #' @return As the method of the engine.
 #' @name graph_results
 NULL
@@ -30,17 +30,33 @@ NULL
 #' and the plots of other packages do too. The chains stay apart; `variational()` has one.
 #'
 #' @param x A fit of [fit()][fit.jaba_graph].
+#' @param pars Variables (`"b"`), elements (`"b[2]"`), or variables of `<-` lines, which are computed at every draw; all parameters
+#'   by default.
 #' @param ... Not used.
 #' @return A `draws_array` of posterior.
 #' @exportS3Method posterior::as_draws
-as_draws.jaba_graph_fit <- function(x, ...) {
+as_draws.jaba_graph_fit <- function(x, pars = NULL, ...) {
+  g <- graph_of(x)
+  made <- is_derived(g, pars)
+  if (any(made) && fit_maximises(x)) {
+    stop(sprintf("as_draws(): this fit has one value of each parameter; summary(f, pars = \"%s\") uses its standard errors", pars[made][1L]), call. = FALSE)
+  }
   if (NROW(x$draws) == 0L || NCOL(x$draws) == 0L) {
     stop(sprintf("as_draws(): this fit of %s() has no draws of the parameters", method_of(x)$name), call. = FALSE)
   }
-  chain <- x$chain %||% rep(1L, nrow(x$draws))
-  parts <- lapply(unique(chain), \(k) x$draws[chain == k, , drop = FALSE])
+  draws <- if (is.null(pars)) x$draws else do.call(cbind, lapply(seq_along(pars), \(i) {
+    if (made[i]) {
+      every <- derived_draws(x, sub("\\[.*$", "", pars[i]), "as_draws()")
+      return(every[, derived_rows(g, pars[i], \(v) data.frame(par = colnames(every)))$par, drop = FALSE])
+    }
+    own <- colnames(x$draws) == pars[i] | sub("\\[.*$", "", colnames(x$draws)) == pars[i]
+    if (!any(own)) stop(sprintf("as_draws(): the draws have no `%s`; they have %s", pars[i], paste(unique(sub("\\[.*$", "", colnames(x$draws))), collapse = ", ")), call. = FALSE)
+    x$draws[, own, drop = FALSE]
+  }))
+  chain <- x$chain %||% rep(1L, nrow(draws))
+  parts <- lapply(unique(chain), \(k) draws[chain == k, , drop = FALSE])
   a <- aperm(array(unlist(parts), c(dim(parts[[1L]]), length(parts))), c(1L, 3L, 2L))
-  dimnames(a) <- list(iteration = NULL, chain = NULL, variable = colnames(x$draws))
+  dimnames(a) <- list(iteration = NULL, chain = NULL, variable = colnames(draws))
   posterior::as_draws_array(a)
 }
 
@@ -81,6 +97,32 @@ graph_name_elements <- function(g, names) {
     out[here] <- sprintf("%s[%s]", v, apply(parts, 1L, paste, collapse = ","))
   }
   data.frame(at = at, name = out[at])
+}
+
+# The labels of the elements `names`, which are written with numbers: "Item.2" for a[1], "Item.2, 2" for a[1,2]. They come from the
+# labels of the index column (jaba_data() puts them there) or from `coords`. An axis of a factor has its labels in the name
+# already. NULL when no element has a label, "" for an element without one
+graph_labels <- function(g, names) {
+  sets <- graph_translated(g)$column_labels
+  var <- sub("\\[.*$", "", names)
+  out <- rep("", length(names))
+  for (v in intersect(unique(var), base::names(sets))) {
+    # The place of an element comes from the list of all names: a level may have a comma, so a name is not taken apart
+    here <- which(var == v)
+    ir <- graph_ir(g)
+    dims <- ir$vars[[v]]$dims
+    at <- match(gsub(", ", ",", names[here], fixed = TRUE), gsub(", ", ",", one_name(g, ir_elem_names(ir, v, seq_len(prod(dims)))), fixed = TRUE))
+    here <- here[!is.na(at)]
+    if (length(here) == 0L) next
+    place <- arrayInd(at[!is.na(at)], dims)
+    own <- graph_translated(g)$labels[[v]]
+    parts <- lapply(seq_along(dims), \(a) {
+      l <- sets[[v]][[a]] %||% if (length(own) >= a) own[[a]]
+      if (is.null(l)) place[, a] else l[place[, a]]
+    })
+    out[here] <- do.call(paste, c(parts, sep = ", "))
+  }
+  if (any(nzchar(out))) out
 }
 
 # Write the method as the code that a user would type. When one item is changed, the other arguments are copied as they
@@ -395,60 +437,16 @@ not_integrated <- function(f, names) {
 confint.jaba_graph_fit <- function(object, parm, level = 0.95, ...) {
   check_errors(object, "confint()")
   g <- graph_of(object)
-  made <- if (!missing(parm) && is.character(parm)) Filter(\(v) identical(g$nodes[[v]]$op, "<-"), intersect(parm, names(g$nodes)))
-  if (length(made) > 0L) {
-    if (length(made) < length(parm)) stop("confint(): ask for variables of `<-` lines and other parameters in separate calls", call. = FALSE)
-    return(do.call(rbind, lapply(made, \(v) derived_limits(object, v, level))))
+  made <- if (!missing(parm)) is_derived(g, parm)
+  if (any(made)) {
+    check_level(level)
+    d <- derived_rows(g, parm[made], \(v) derived_table(object, v, level, "confint()"))
+    side <- c((1 - level) / 2, (1 + level) / 2)
+    out <- matrix(c(d$lower, d$upper), ncol = 2L, dimnames = list(d$par, sprintf("%s %%", format(100 * side, trim = TRUE, digits = 3))))
+    return(if (all(made)) out else rbind(stats::confint(object, parm[!made], level, ...), out))
   }
   out <- NextMethod()
   out[not_integrated(object, rownames(out)), , drop = FALSE]
-}
-
-# Quantities written with <-: for sampling, compute them draw by draw and take quantiles. For a maximum use the delta
-# method, with derivatives from central differences
-derived_limits <- function(f, v, level) {
-  g <- graph_of(f)
-  lost <- intersect(graph_all_roots(g, v), graph_with(g, "integrate_out"))
-  if (length(lost) > 0L) stop(sprintf("confint(): `%s` reads `%s`, which was integrated out", v, lost[1L]), call. = FALSE)
-  ir <- graph_ir(g)
-  plan <- sim_plan(ir)
-  given <- setdiff(graph_unknown(g), graph_with(g, "integrate_out"))
-  # Recompute only the <- lines
-  drawn <- unlist(lapply(Filter(\(x) x$op == "~", g$nodes), `[[`, "vars"), use.names = FALSE)
-  compute <- function(at) {
-    values <- ir$values
-    for (u in given) values[[u]][] <- as.numeric(at[[u]])
-    as.vector(sim_once(ir, plan, values, drawn, g$model$env %||% baseenv())[[v]])
-  }
-  side <- c((1 - level) / 2, (1 + level) / 2)
-  if (fit_maximises(f)) {
-    at <- fit_values(f)[[1L]]
-    V <- stats::vcov(f)
-    same <- \(x) gsub(" ", "", x, fixed = TRUE)
-    where <- do.call(rbind, lapply(given, \(u) data.frame(var = u, elem = seq_along(at[[u]]), name = same(ir_elem_names(ir, u, seq_along(at[[u]]))))))
-    where <- where[match(same(rownames(V)), where$name), ]
-    if (anyNA(where$elem)) stop(sprintf("confint(): there is no covariance on the scale of the variables that `%s` reads", v), call. = FALSE)
-    h <- pmax(1e-4 * sqrt(diag(V)), 1e-8, na.rm = TRUE)
-    J <- vapply(seq_along(h), \(j) {
-      move <- \(s) {
-        x <- at
-        x[[where$var[j]]][where$elem[j]] <- x[[where$var[j]]][where$elem[j]] + s * h[j]
-        compute(x)
-      }
-      (move(1) - move(-1)) / (2 * h[j])
-    }, numeric(length(compute(at))))
-    J <- matrix(J, ncol = length(h))
-    free <- is.na(unlist(Map(\(u, i) graph_held(g, u)[i], where$var, where$elem)))  # an element held by fix() has no covariance
-    J <- J[, free, drop = FALSE]
-    V <- V[free, free, drop = FALSE]
-    out <- compute(at) + outer(sqrt(pmax(rowSums((J %*% V) * J), 0)), stats::qnorm(side))
-  } else {
-    worlds <- fit_worlds(f)
-    x <- vapply(seq_len(worlds$n), \(i) compute(worlds$values(i)), numeric(prod(ir$vars[[v]]$dims)))
-    out <- t(apply(matrix(x, ncol = worlds$n), 1L, stats::quantile, probs = side, names = FALSE))
-  }
-  dimnames(out) <- list(predict_names(ir, v, nrow(out)), sprintf("%s %%", format(100 * side, trim = TRUE, digits = 3)))
-  out
 }
 
 #' Several starting points

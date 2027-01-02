@@ -10,6 +10,7 @@
 \alias{vcov.jaba_graph_fit}
 \alias{coef.jaba_graph_fit}
 \alias{confint.jaba_graph_fit}
+\alias{summary.jaba_graph_fit}
 \title{Results of a fit of a graph}
 \usage{
 \method{logLik}{jaba_graph_fit}(object, ...)
@@ -27,6 +28,8 @@
 \method{coef}{jaba_graph_fit}(object, ...)
 
 \method{confint}{jaba_graph_fit}(object, parm, level = 0.95, ...)
+
+\method{summary}{jaba_graph_fit}(object, pars = NULL, level = 0.95, ...)
 }
 \arguments{
 \item{object}{A fit from \code{fit(graph, method)}.}
@@ -36,7 +39,9 @@
 \item{k}{Penalty for each parameter.}
 
 \item{parm, level}{As in \code{\link[stats:confint]{stats::confint()}}. \code{parm} can also name a variable that the model computes with \verb{<-}, for example
-\code{r <- cc / sqrt(cc^2 + v)}: its limits come from the draws, or from the delta method after a maximum.}
+\code{r <- cc / sqrt(cc^2 + v)}, together with parameters: its limits come from the draws, or from the delta method after a maximum.}
+
+\item{pars}{For \code{summary()}: variables (\code{"b"}), elements (\code{"b[2]"}), or variables of \verb{<-} lines; all parameters by default.}
 }
 \value{
 As the method of the engine.
@@ -52,4 +57,9 @@ variable. Without integrated variables it is the number of observed values. \cod
 it is the smallest one, so that all use the same.
 
 \code{coef()}, \code{vcov()} and \code{confint()} do not list the variables that were integrated out. Use \code{predict()} for them.
+
+\code{summary()} gives the table of \code{\link[=fit_table]{fit_table()}}. A quantity that the model computes, such as \code{ab <- a * b}, is listed when you
+ask for it: \code{summary(f, pars = c("a", "ab"))}. Its \code{estimate} and \code{sd} are the mean and the standard deviation over all draws of
+the fit, the same draws as those of the parameters. After a maximum the estimate is the value at the estimates and \code{sd} the
+standard error by the delta method. The other columns of the engine stay empty for it.
 }
