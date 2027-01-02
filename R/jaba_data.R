@@ -11,6 +11,11 @@
 #' ordinal/polytomous, and continuous responses, optional response times, person
 #' covariates, and arbitrary `NA` missingness.
 #'
+#' The responses come back person by person and without the missing ones, so their order is not that of `c(resp)`. A second
+#' matrix with one value for each response, such as log response times, must go through `jaba_data()` as well: pass it as
+#' `log_time`, and index it with `person_t` and `item_t`. A column made with `c()` and added to the list is matched to the
+#' wrong responses, and nothing can notice it.
+#'
 #' @param resp Item responses. For wide data: an `N x J` numeric/logical matrix
 #'   or data frame, or a character vector of column names in `data`. For long
 #'   data (when `person` and `item` are supplied): a vector or column name in `data`.

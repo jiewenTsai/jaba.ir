@@ -385,7 +385,11 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
   for (x in nodes) {
     if (isTRUE(dist_is_chain(x$dist)) && (x$observed || x$name %in% latents || x$dist == "markov")) {
       bitset[["has_markov_ssm"]] <- TRUE
-      reasons <- c(reasons, sprintf("node `%s`: Markov/SSM distribution `%s`", x$name, x$dist))
+      reasons <- c(reasons, sprintf("`%s` ~ %s(): %s", x$name, x$dist, if (x$dist == "markov") {
+        "write `z[t]` given `z[t - 1]` on its own line for each step, and use ecm() or gibbs()"
+      } else {
+        "a series that is a latent variable or data needs nuts()"
+      }))
     }
     if (isTRUE(x$dist %in% c("asymmetric_laplace", "double_exponential"))) {
       bitset[["has_nonsmooth"]] <- TRUE
@@ -663,7 +667,7 @@ graph_gllvam_validate <- function(view, method = NULL) {
     }
   }
   if (length(errs) > 0L) {
-    graph_stop("jaba.torch cannot fit this model:", more = c(errs, "Fit it with another method: ecm(), gibbs() or nuts()."))
+    graph_stop("jaba.torch cannot fit this model:", more = c(errs, if (!any(grepl("needs nuts()", errs, fixed = TRUE))) "Fit it with another method: ecm(), gibbs() or nuts()."))
   }
   invisible(TRUE)
 }
