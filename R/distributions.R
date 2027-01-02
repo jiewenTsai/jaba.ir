@@ -248,9 +248,11 @@ dsl_dists <- list(
 )
 
 
-# The built-in words and the registered ones (register_distribution()), which become d_<name>(argument = ...) in the IR
+# The built-in words and the registered ones (register_distribution()), which become d_<name>(argument = ...) in the IR.
+# cens_<density> is not a word: an engine writes it for censor()
 dsl_dist_table <- function() {
-  c(dsl_dists, lapply(stats::setNames(ls(registered), sub("^d_", "", ls(registered))), \(nm) {
+  own <- grep("^d_cens_", ls(registered), value = TRUE, invert = TRUE)
+  c(dsl_dists, lapply(stats::setNames(own, sub("^d_", "", own)), \(nm) {
     args <- registered[[nm]]$args
     list(args = args, symmetric = registered[[nm]]$symmetric, ir = \(a) as.call(c(list(as.name(nm)), a[args])))
   }))
