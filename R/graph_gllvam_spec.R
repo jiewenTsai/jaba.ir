@@ -374,7 +374,9 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
     )
   })
 
-  from_data <- start_from_data(graph_ir(g), graph_with(g, "integrate_out"))
+  # The rows are written out only for an outcome that has a mean and an sd
+  measured <- vapply(nodes[names(view$slot1_outcomes)], \(x) {d <- dist_of_word(x$dist); !is.null(d$location) && !is.null(d$scale) && !d$discrete}, NA)
+  from_data <- if (any(measured)) start_from_data(graph_ir(g), graph_with(g, "integrate_out"))
 
   # Layer 2 u & Layer 3 h parameter blocks (supporting ordered, fix, corr, cov, interval, simplex)
   integrated <- graph_with(g, "integrate_out")
