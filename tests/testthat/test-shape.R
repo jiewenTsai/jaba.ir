@@ -23,7 +23,7 @@ test_that("the shape of a variable is its dim plus the shape of one draw, as in 
   expect_identical(dims_of(g), lapply(graph_ir(g)$vars[names(g$nodes)], \(v) as.integer(v$dims)))
   expect_identical(stats::setNames(as.data.frame(g)$values, names(g$nodes))[c("R", "th", "W", "q")], c(R = 4L, th = 12L, W = 4L, q = 12L))
   shown <- capture.output(print(g))
-  for (tag in c("th ~ multi_normal(zero, sd = s, corr = R)  [6 x 2 values]", "R ~ lkj_corr(2)  [2 x 2 values]", "q ~ dirichlet(alpha)  [4 x 3 values]")) {
+  for (tag in c("th ~ multi_normal(zero, sd = s, corr = R)  [6 x 2 values, by person]", "R ~ lkj_corr(2)  [2 x 2 values]", "q ~ dirichlet(alpha)  [4 x 3 values]")) {
     expect_true(any(grepl(tag, shown, fixed = TRUE)), label = tag)
   }
   # The export to jaba.torch has the same shape

@@ -333,3 +333,21 @@ test_that("group means, regressions, clusters, response times and loglik() give 
   expect_identical(loops(quote(mu[grp[p]]), 1, quote(for (k in 1:2) { mu[k] ~ dnorm(0, 1) })), 1L)
   expect_identical(loops(0, quote(tau), quote(tau ~ dgamma(2, 2))), 1L)
 })
+
+test_that("the check keeps one row of each kind, and all rows where persons are compared or differ", {
+  N <- 30L; J <- 4L
+  d <- list(y = rbinom(N * J, 1, 0.5), person = rep(1:N, J), item = rep(1:J, each = N), other = rep(c(2:N, 1L), J), group = rep(1:2, N / 2), z = rnorm(N), N = N, J = J)
+  left <- function(theta, eta) length(origin_rows(jaba_graph(eval(bquote(jaba_model({
+    m ~ normal(0, 1, dim = 2); a ~ lognormal(0, 0.5, dim = J); b ~ normal(0, 2, dim = J)
+    theta ~ .(theta)
+    y ~ bernoulli(logit = .(eta), observed = TRUE)
+  }))), d) |> integrate_out(theta))$data$y)
+  line <- quote(a[item] * theta[person] - b[item])
+  expect_equal(left(quote(normal(0, 1, dim = N)), line), J)
+  expect_equal(left(quote(normal(m[group], 1, dim = N)), line), 2 * J)
+  expect_equal(left(quote(normal(m[1] * z, 1, dim = N)), line), N * J)
+  expect_equal(left(quote(normal(0, 1, dim = N)), quote(theta[person] - theta[other] - b[item])), N * J)
+  d$M <- N * J
+  expect_equal(left(quote(normal(0, 1, dim = N)), quote(theta[person] - b[item] + rep(0, M))), N * J)
+  expect_equal(left(quote(normal(0, 1, dim = N)), quote(theta[person] - mean(theta) - b[item])), J)  # all persons are alike
+})

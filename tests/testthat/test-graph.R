@@ -14,15 +14,15 @@ test_that("the short tree shows every statement as written", {
   g <- jaba_graph(rasch, full())
   expect_equal(graph_tree(g, width = 100), c(
     "y ~ bernoulli(logit = theta[person] - b[item])  [120 values, observed]",
-    "\u251c\u2500 theta ~ normal(0, 1)  [20 values, integrated out]",
-    "\u2514\u2500 b ~ normal(0, 3)  [6 values]"))
+    "\u251c\u2500 theta ~ normal(0, 1)  [20 values, by person, integrated out]",
+    "\u2514\u2500 b ~ normal(0, 3)  [6 values, by item]"))
   expect_output(expect_invisible(print(g)), "integrated out", fixed = TRUE)
 })
 
 test_that("the long tree has one branch per operation", {
   tree <- graph_tree(jaba_graph(rasch, full()), operations = TRUE)
   expect_true(all(c("y ~ bernoulli  [120 values, observed]", "\u2514\u2500 logit = -", "   \u251c\u2500 theta[person]") %in% tree))
-  expect_true(any(grepl("theta ~ normal  [20 values, integrated out]", tree, fixed = TRUE)))
+  expect_true(any(grepl("theta ~ normal  [20 values, by person, integrated out]", tree, fixed = TRUE)))
 })
 
 test_that("one tree per observed variable, and a node is written out once", {
@@ -37,7 +37,7 @@ test_that("one tree per observed variable, and a node is written out once", {
   expect_equal(sum(!grepl("^[ \u2502\u251c\u2514]", tree)), 2L)
   expect_equal(sum(grepl("theta ~", tree, fixed = TRUE)), 1L)
   expect_true("\u2514\u2500 theta  (see above)" %in% tree)
-  expect_true("   \u2514\u2500 b ~ normal(0, 1)  [6 values]" %in% tree)
+  expect_true("   \u2514\u2500 b ~ normal(0, 1)  [6 values, by item]" %in% tree)
 })
 
 test_that("a variable used as an index is a branch, and long formulas are not cut", {

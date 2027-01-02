@@ -1,5 +1,24 @@
 # jaba.graph (development version)
 
+- `variational()` takes any smooth model. The predictor may be any smooth expression of the latent variables (`theta^2`, `theta1 * theta2`,
+  `asinh(theta)`, splines, products of probabilities). The outcome may be any distribution of the language, one of
+  `register_distribution()`, `loglik()`, `mixture()`, or an answer with `censor()`. The latent variable may have any prior over the whole line, such as `student_t()`,
+  `logistic()` or your own. The log density of each distribution is written once, as an R expression; `register_distribution()` takes it
+  from the function that you give, when that is one expression. `abs()`, `max()`, `ifelse()` and the like stop the fit when they read an
+  unknown. A condition on data alone, such as `ifelse(dim_of[item] == 1, theta1[person], theta2[person])`, is fine.
+- A covariance or correlation matrix may be written out: `corr = matrix(c(1, rho, rho, 1), 2, 2)`. For `variational()` and `nuts()`.
+- `graph_gllvam_view(g, allow_3pl = FALSE)` refuses lower and upper asymptotes again.
+- `profile_out(g, x)` also works before `variational()` and means that `x` is an ordinary parameter. A model without latent variables but with
+  intercepts and sds by occasion, such as a cross-lagged panel model, asked which variable to integrate out and refused every answer.
+  The message now ends with the line that fits it. A slope is no longer taken for an unknown sd, and a computed result such as a
+  reliability does not make an sd look like a random effect.
+- `confint()` of a computed variable no longer gives `NA` when `fix()` holds an element of a variable that it reads.
+- The check of the origin and scale before maximum likelihood looks at each kind of row once: for 50,000 persons and 40 items it takes
+  half a second, where it expanded all 2,000,000 rows.
+- `summary(g)` gives the table of `as.data.frame(g)`. `print(g)` and `plot(g)` say by which index a variable is read: `[500 values, by person]`.
+- An unknown distribution names the one that was meant: for `dnorm()` it is `normal`, for `half_cauchy()` `half_t(1, scale)`.
+- For packages with methods of their own: `graph_ir(g)` and `graph_translated(g)` give what the graph already worked out.
+
 - `graph_symmetries()` and `align_draws()` read index columns with names (`item = "i1"`) as numbers, as the engines do. They found no
   symmetry in such data, so `gibbs()` and `nuts()` averaged chains with opposite signs: the slopes of a 2PL could come out near 0.
   A model that cannot be read is an error there, not "none detected".

@@ -20,6 +20,7 @@ graph_origin <- function(g) {
   o <- NULL
   # When the check itself cannot finish (the expression is too long), it is "not read" and does not block the user's model
   tryCatch({
+    g <- origin_rows(g)
     o <- origin_of_graph(g)
     origin_answer(g, o)
   }, error = \(e) {
@@ -27,6 +28,100 @@ graph_origin <- function(g) {
     line <- if (length(o$unread) > 0L) o$unread[[1L]] else list(node = seen[[1L]]$vars[1L], why = conditionMessage(e))
     list(status = "not read", latent = graph_with(g, "integrate_out"), line = line)
   })
+}
+
+# The graph with the rows of the data that say something new to the check. Two rows give the same equations when they agree in all columns
+# that the lines read. Persons count as equal when their variables are integrated out and have the same distribution: in a 2PL of 50,000
+# persons and 40 items the 40 rows of one person are left. Read from the statements; where that is not enough all rows stay
+origin_rows <- function(g) {
+  if (length(graph_with(g, "condition_out")) > 0L) return(g)
+  lines <- lapply(g$nodes, `[[`, "rhs")
+  used <- unique(unlist(lapply(lines, all.vars)))
+  seen <- unlist(lapply(Filter(\(x) isTRUE(x$observed), g$nodes), `[[`, "vars"))
+  width <- vapply(g$data, \(x) if (is.null(dim(x))) length(x) else nrow(x), 1L)
+  for (n in setdiff(unique(width[intersect(seen, names(g$data))]), 1L)) {
+    own <- intersect(names(g$data)[width == n], c(used, seen))
+    hidden <- Filter(\(x) !isTRUE(x$observed) && x$op == "~" && !isTRUE(graph_size(g)[[x$name]]$dim[1L] != n), g$nodes)
+    counted <- any(vapply(g$data[intersect(used, names(g$data))], \(x) identical(as.numeric(x)[1L], as.numeric(n)) && length(x) == 1L, NA))  # rep(0, M)
+    if (length(hidden) > 0L || counted || any(vapply(g$data[own], \(x) !is.null(dim(x)) || !is.atomic(x), NA))) next
+    how <- origin_row_use(lines, own)
+    if (is.null(how)) next
+    code <- lapply(stats::setNames(nm = own), \(v) {
+      x <- g$data[[v]]
+      if (v %in% setdiff(seen, used) && is.null(g$nodes[[v]]$censor)) return(is.na(x))
+      law <- origin_unit_law(g, how[[v]], v, lines)
+      if (is.null(law)) x else if (length(law) == 1L) rep(x[1L], n) else if (is.numeric(x)) law[x] else x
+    })
+    key <- rep(1, n)
+    for (x in code) {
+      x <- match(x, unique(x))
+      key <- key + max(key) * (x - 1)
+      key <- match(key, unique(key))
+    }
+    keep <- !duplicated(key)
+    units <- setdiff(names(Filter(\(h) !is.null(h) && !"" %in% h, how)), seen)
+    for (v in own) g$data[[v]] <- (if (v %in% units) code else g$data)[[v]][keep]
+    g$cache <- new.env(parent = emptyenv())
+  }
+  g
+}
+
+# How the lines read the columns `own`: "" as a value, or the names of the variables that the column is the first index of. NULL when a
+# line reads a whole column at once, as in mean(x)
+origin_row_use <- function(lines, own) {
+  by_row <- c("(", "+", "-", "*", "/", "^", "[", "ifelse", "==", "!=", "<", ">", "<=", ">=", "&", "|", "!", "exp", "log", "sqrt", "plogis", "ilogit", "pnorm", "phi",
+    "mixture", "loglik", "censor", names(dsl_dist_table()))
+  how <- list()
+  whole <- FALSE
+  walk <- function(e, rowwise) {
+    if (is.name(e) && as.character(e) %in% own) {
+      how[[as.character(e)]] <<- union(how[[as.character(e)]], "")
+      if (!rowwise) whole <<- TRUE
+    }
+    if (!is.call(e)) return()
+    f <- if (is.name(e[[1L]])) as.character(e[[1L]]) else ""
+    rest <- as.list(e)[-1L]
+    if (f == "[" && is.name(e[[2L]])) {
+      if (as.character(e[[2L]]) %in% own) whole <<- TRUE
+      rest <- rest[-1L]
+      if (is.name(rest[[1L]]) && as.character(rest[[1L]]) %in% own) {
+        how[[as.character(rest[[1L]])]] <<- union(how[[as.character(rest[[1L]])]], as.character(e[[2L]]))
+        rest <- rest[-1L]
+      }
+    }
+    for (x in Filter(Negate(dsl_is_empty), rest)) walk(x, rowwise && f %in% by_row)
+  }
+  for (e in lines) walk(e, TRUE)
+  if (!whole) how
+}
+
+# The units that a column points to: for each unit the first one with the same distribution, or 1 when all have the same. NULL when the
+# column is read in another way too, or when the distribution of a unit is not that of its own row
+origin_unit_law <- function(g, vars, column, lines) {
+  if (length(vars) == 0L || !all(vars %in% names(g$nodes))) return()
+  dims <- graph_dims(g)
+  n <- dims[[vars[1L]]][1L]
+  groups <- character()
+  ok <- TRUE
+  see <- function(v) {
+    x <- g$nodes[[v]]
+    if (v %in% names(g$data) || isTRUE(x$fixed) || !isTRUE(dims[[v]][1L] == n) || (x$op == "~" && (dist_is_chain(x$dist) || !v %in% graph_with(g, "integrate_out")))) return(ok <<- FALSE)
+    if (any(vapply(graph_reads(x$rhs, names(g$nodes)), \(r) length(r$index) > 0L && isTRUE(dims[[r$var]][1L] == n), NA))) return(ok <<- FALSE)
+    for (u in all.vars(x$rhs)) {
+      if (u %in% names(g$nodes)) {
+        if (!isTRUE(dims[[u]][1L] != n)) see(u)
+      } else if (NROW(g$data[[u]]) == n) {
+        if (is.null(dim(g$data[[u]]))) groups <<- union(groups, u) else ok <<- FALSE
+      }
+    }
+  }
+  for (v in vars) see(v)
+  # Read by this column only: theta[p1] - theta[p2] compares two persons
+  reads <- unlist(lapply(lines, graph_reads, nodes = vars), recursive = FALSE)
+  if (!ok || !all(vapply(reads, \(r) length(r$index) == 0L || identical(r$index[1L], column), NA))) return()
+  if (length(groups) == 0L) return(1L)
+  key <- do.call(paste, c(g$data[groups], sep = "\r"))
+  match(key, key)
 }
 
 origin_answer <- function(g, o) {

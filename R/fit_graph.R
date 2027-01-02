@@ -223,7 +223,8 @@ graph_check_maximised <- function(g, method, name) {
   # Write from the graph before anything is maximised, and add the ones to be integrated out
   first <- Filter(\(a) a$do != "profile_out", g$actions)
   with_int <- \(v) graph_code(c(first, list(list(do = "integrate_out", vars = v))))
-  # A variable whose standard deviation is also maximised has no maximum
+  # A variable whose standard deviation is also maximised has no maximum. A method that gives the parameters a distribution has no such problem
+  if (!identical(method_caps(method)$mode, "point")) profiled <- character()
   scales <- lapply(stats::setNames(nm = profiled), \(v) setdiff(graph_scale_of(g, v), removed))
   for (v in profiled) if (length(scales[[v]]) > 0L) {
     graph_stop(sprintf("`%s` cannot be maximised together with its SD `%s`: there is no maximum.", v, scales[[v]][1L]),
@@ -234,7 +235,7 @@ graph_check_maximised <- function(g, method, name) {
     # This method keeps a distribution for every parameter whose prior has unknowns; it only needs to know which variable
     # has one value per person
     size <- vapply(graph_size(g), \(s) as.integer(s$dim[1L]), 1L)
-    open <- open[if (any(size[removed] >= max(size[open$node], 0L))) integer() else size[open$node] == max(size[open$node], 0L), , drop = FALSE]
+    open <- open[if (any(size[names(treated)] >= max(size[open$node], 0L))) integer() else size[open$node] == max(size[open$node], 0L), , drop = FALSE]
   }
   if (nrow(open) > 0L) {
     # An observed variable misses some values and is read by another node
@@ -246,7 +247,7 @@ graph_check_maximised <- function(g, method, name) {
     }
     what <- paste(sprintf("`%s`%s", open$node, ifelse(nzchar(open$index), sprintf(" (index %s)", open$index), "")), collapse = " and ")
     caps_m <- method_caps(method)
-    can_max <- identical(caps_m$mode, "point") && !any(vapply(open$node, \(v) length(setdiff(graph_scale_of(g, v), removed)) > 0L, NA)) &&
+    can_max <- "profile_out" %in% caps_m$supports_actions && !any(vapply(open$node, \(v) length(setdiff(graph_scale_of(g, v), removed)) > 0L, NA)) &&
       !any(vapply(open$node, \(v) dist_is_discrete(g$nodes[[v]]$dist), NA))
     ml_stops <- identical(method$objective, "ml") && length(graph_ml_loses(g, removed, union(profiled, open$node))) > 0L
     max_self <- if (ml_stops) objective_code(method, "map") else self
@@ -258,7 +259,8 @@ graph_check_maximised <- function(g, method, name) {
         # For variables with different units (persons in schools), ecm() cannot always integrate them out together
         if (!nothing && !all(open$node %in% graph_same_unit(g, removed))) sprintf("fit(%s, gibbs())", graph_code(Filter(\(a) !a$do %in% c("integrate_out", "profile_out"), g$actions))),
         if (can_max) sprintf("fit(%s, %s)", graph_code(c(g$actions, list(list(do = "profile_out", vars = open$node)))), max_self)),
-      if (nothing && length(unique(open$index)) > 1L) "If all of them are fixed group effects, write them as X %*% beta in the model.")
+      c(if (nothing && can_max) "The last line is for a model in which no variable has one value per person: they are ordinary parameters then.",
+        if (nothing && length(unique(open$index)) > 1L) "If all of them are fixed group effects, write them as X %*% beta in the model."))
   }
   if (identical(method$objective, "ml")) {
     lost <- graph_ml_loses(g, removed, setdiff(graph_unknown(g), removed))
@@ -340,12 +342,13 @@ graph_check_left_out <- function(g, method, name, removed) {
       sprintf("fit(%s, %s)", name, objective_code(method, "map"))))
 }
 
-# The unknowns read by the scale arguments in the prior of v; sb * z[item], written outside, counts too
+# The unknowns read by the scale arguments in the prior of v; sb * z[item], written outside, counts too, when sb is positive: the c of
+# c * (x - a[item]) is a slope
 graph_scale_of <- function(g, v) {
   x <- g$nodes[[v]]
   inside <- unlist(lapply(x$args[names(x$args) %in% c("sigma", "sd", "cov", "prec", "s", "scale")], \(e) graph_roots(g, e)))
   outside <- attr(graph_outer_scale(g, graph_columns(g), character()), "by")[[v]]
-  unique(c(inside, outside))
+  unique(c(inside, Filter(\(u) dist_is_positive(g$nodes[[u]]$dist), outside)))
 }
 
 #' @rdname graph_method

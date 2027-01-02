@@ -1,13 +1,17 @@
 # Declaration-level GLLVAM 5-slot canonical view & 4-flag structural-feature bitset.
 # Operates on g$nodes and graph_size(g) in O(#decls) time.
 
+gllvam_kinked <- c("abs", "max", "min", "pmax", "pmin", "step", "ifelse", "sign", "floor", "ceiling", "round", "trunc", "%%", "%/%",
+  "<", ">", "<=", ">=", "==", "!=")
+
 # The functions in an expression that are not smooth (and read an unknown) and the Markov chains, one sentence for each
 gllvam_scan_expr_features <- function(expr, unknown_vars) {
   calls <- dsl_calls(expr)
+  asked <- \(e) any(all.vars(if (identical(e[[1L]], quote(ifelse))) e[[2L]] else e) %in% unknown_vars)
   fn <- vapply(calls, \(e) if (is.name(e[[1L]])) as.character(e[[1L]]) else "", "")
   said <- \(keep) sprintf("%s() in %s", fn[keep], vapply(calls[keep], deparse1, ""))
   list(
-    nonsmooth = said(fn %in% c("abs", "max", "min", "pmax", "pmin", "step", "ifelse", "sign") & vapply(calls, \(e) any(all.vars(e) %in% unknown_vars), NA)),
+    nonsmooth = said(fn %in% gllvam_kinked & vapply(calls, asked, NA)),
     markov = said(dist_is_chain(fn)))
 }
 
@@ -18,6 +22,11 @@ gllvam_coded <- function(g) {
   words <- names(g$data)[vapply(g$data, \(v) is.character(v) || is.factor(v), NA)]
   words <- intersect(words, used)
   if (length(words) > 0L) g$data[words] <- graph_data(g)[words]
+  for (v in names(Filter(\(x) !is.null(x$mixture), g$nodes))) {  # one probability, or a vector with one weight for each component
+    m <- g$nodes[[v]]$mixture
+    n <- length(m$comps)
+    g$nodes[[v]]$mixture$wide <- n > 2L || identical(graph_width(m$weight, graph_dims(g), g$data), n)
+  }
   g
 }
 
@@ -35,7 +44,7 @@ gllvam_check_statements <- function(g, allow_3pl, disc_lats, inline_fn) {
     e <- x$rhs
     while (is.call(e) && is.name(e[[1L]]) && as.character(e[[1L]]) %in% c("fix", "tie", "ordered", "censor")) {
       fn <- as.character(e[[1L]])
-      if (!fn %in% takes && !(fn == "fix" && !x$observed)) refuse(x$name, sprintf("the %s()", fn))
+      if (!fn %in% takes && !(fn == "fix" && !x$observed) && !(fn == "censor" && x$observed)) refuse(x$name, sprintf("the %s()", fn))
       e <- e[[2L]]
     }
     bound <- c(if (!is.null(x$lower)) "lower", if (!is.null(x$upper)) "upper")
@@ -44,10 +53,10 @@ gllvam_check_statements <- function(g, allow_3pl, disc_lats, inline_fn) {
     lk <- gllvam_extract_outcome_link(x, allow_3pl = allow_3pl, disc_lats = disc_lats, inline_fn = inline_fn)
     if (!isTRUE(lk$ok)) next
     parts <- Filter(Negate(is.null), c(list(lk$eta), unname(lk$extra)))
-    for (a in names(x$args)) {
+    if (lk$dist != "log_lik") for (a in names(x$args)) {
       if (!any(vapply(parts, \(p) inside(x$args[[a]], p), NA))) refuse(x$name, sprintf("the argument `%s =` in %s()", a, x$dist))
     }
-    gllvam_check_answers(g$data[[x$name]], x$name, x$dist, tryCatch(eval(x$args[["n"]], g$data), error = \(e) NULL))
+    for (v in x$vars) gllvam_check_answers(g$data[[v]], v, x$dist, tryCatch(eval(x$args[["n"]], g$data), error = \(e) NULL))
   }
 }
 
@@ -69,6 +78,11 @@ gllvam_check_answers <- function(y, v, dist, size = NULL) {
   } else if (dist == "lognormal") {
     if (any(y <= 0)) "numbers above 0"
   }
+  # Any other distribution: its own range. The density at an end of the range is 0 or infinite, but for exponential()
+  w <- if (is.null(want) && !dist %in% c("mixture", "loglik")) dist_of_word(dist)
+  if (!is.null(w) && (any(y < w$support[1L] | y > w$support[2L]) || !w$discrete && dist != "exponential" && any(y %in% w$support))) {
+    want <- if (is.finite(w$support[2L])) sprintf("numbers between %g and %g", w$support[1L], w$support[2L]) else sprintf("numbers above %g", w$support[1L])
+  }
   if (is.null(want)) return()
   graded <- dist == "bernoulli" && whole && all(y >= 0)
   graph_stop(sprintf("`%s` has values from %g to %g, but %s() takes %s.", v, min(y), max(y), dist, want), more = c(
@@ -83,6 +97,7 @@ gllvam_extract_outcome_link <- function(node, allow_3pl = TRUE, disc_lats = char
   args <- node$args %||% list()
   hit <- \(link, eta, extra = list(), d = dist) list(ok = TRUE, dist = d, link = link, eta = eta, extra = extra)
   no <- \(flag, why) list(ok = FALSE, flag = flag, why = why)
+  log_lik <- \(x) tryCatch(hit("identity", gllvam_log_density(x), d = "log_lik"), error = \(e) no("has_nonlinear_latent", conditionMessage(e)))
   if (dist %in% c("asymmetric_laplace", "double_exponential")) {
     return(no("has_nonsmooth", sprintf("outcome `%s` uses nonsmooth distribution `%s`", node$name, dist)))
   }
@@ -99,7 +114,7 @@ gllvam_extract_outcome_link <- function(node, allow_3pl = TRUE, disc_lats = char
       if (fn %in% c("pnorm", "phi", "iprobit")) return(hit("probit", p_expr[[2L]]))
     }
     # Recognize 3PL: g + (1 - g) * plogis(eta) AND 4PL: g + (u - g) * plogis(eta)
-    if (isTRUE(allow_3pl) && is.call(p_expr) && identical(p_expr[[1L]], as.name("+")) && length(p_expr) == 3L) {
+    if (is.call(p_expr) && identical(p_expr[[1L]], as.name("+")) && length(p_expr) == 3L) {
       unwrap_paren <- function(e) {
         while (is.call(e) && identical(e[[1L]], as.name("(")) && length(e) == 2L) e <- e[[2L]]
         e
@@ -122,13 +137,12 @@ gllvam_extract_outcome_link <- function(node, allow_3pl = TRUE, disc_lats = char
         NULL
       }
       found <- check_34pl(p_expr[[2L]], p_expr[[3L]]) %||% check_34pl(p_expr[[3L]], p_expr[[2L]])
-      if (!is.null(found)) return(found)
+      if (!is.null(found) && isTRUE(allow_3pl)) return(found)
+      if (!is.null(found)) return(no("has_nonlinear_latent", sprintf("outcome `%s` has a lower or upper asymptote, and allow_3pl = FALSE", node$name)))
     }
-    # Recognize discrete-class direct probability models (e.g. DINA/DINO/LCA, including via deterministic node m)
-    if (length(disc_lats) > 0L && any(all.vars(inline_fn(p_expr)) %in% disc_lats)) return(hit("identity", p_expr))
-    return(no("has_nonlinear_latent",
-      sprintf("outcome `%s` uses non-standard probability expression `%s` (not a linear GLM link)", node$name, deparse1(p_expr))))
+    return(hit("identity", p_expr))  # any other probability: that of a class, or a curve of one's own
   }
+  if (!is.null(node$censor)) return(log_lik(node))
   if (dist == "normal") return(hit("identity", args[["mu"]], list(sd = args[["sigma"]])))
   if (dist == "lognormal") return(hit("log", args[["mu"]], list(sd = args[["sigma"]])))
   if (dist %in% c("poisson", "negative_binomial")) {
@@ -149,22 +163,123 @@ gllvam_extract_outcome_link <- function(node, allow_3pl = TRUE, disc_lats = char
     if (is.call(p_expr) && is.name(p_expr[[1L]]) && as.character(p_expr[[1L]]) %in% c("plogis", "ilogit")) {
       return(hit("logit", p_expr[[2L]], list(size = args[["n"]])))
     }
+    return(hit("identity", p_expr %||% call("pnorm", args[["probit"]]), list(size = args[["n"]])))
   }
-  no("has_nonlinear_latent", sprintf("outcome `%s` distribution `%s` is not certified in gllvam", node$name, dist))
+  # Every other distribution, mixture() and loglik(): the log density is one expression, which the engine differentiates
+  log_lik(node)
 }
 
-# Nonlinear functions that the engine computes itself (neural networks, tanh() and so on): replaced by "unknown slope ×
-# the expression inside", and what remains must be linear.
-# Here we only ask which latent variables there are and which index they are connected to
-gllvam_open_functions <- function(e, lat_syms) {
-  if (!is.call(e) || !any(all.vars(e) %in% lat_syms)) return(e)
-  fn <- if (is.name(e[[1L]])) as.character(e[[1L]]) else ""
-  net <- fn %in% c("nn_monotone", "nn_mlp") && length(e) %in% 5:6 && !any(unlist(lapply(as.list(e)[-(1:2)], all.vars)) %in% lat_syms)
-  curve <- length(e) == 2L && (fn %in% c("log_cosh", "cosh", "sinh", "tanh", "cos", "sin", "softplus") ||
-    (fn == "log" && any(all.names(e[[2L]]) %in% c("cosh", "sinh", "softplus", "exp"))))
-  if (net || curve) return(call("*", quote(.slope), gllvam_open_functions(e[[2L]], lat_syms)))
-  for (i in seq_along(e)[-1L]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- gllvam_open_functions(e[[i]], lat_syms)
-  e
+# The log density of `of` under a statement, as one expression: the formula of the record with the arguments put in. With censor() a row at
+# a limit has the probability beyond it; the columns .<y>_at_lower and .<y>_at_upper (gllvam_censored()) say which rows these are
+gllvam_log_density <- function(x, of = as.name(x$vars[1L])) {
+  if (!is.null(x$mixture)) {
+    k <- seq_along(x$mixture$comps)
+    lp <- lapply(x$mixture$comps, gllvam_write_densities)
+    w <- x$mixture$weight
+    lw <- if (isTRUE(x$mixture$wide)) lapply(k, \(i) call("log", gllvam_element(w, i, x$name))) else list(call("log", w), call("log1p", call("-", w)))
+    return(Reduce(\(a, b) call("logaddexp", a, b), Map(\(a, b) call("+", a, b), lw, lp)))
+  }
+  if (x$dist == "loglik") return(gllvam_write_densities(x$args$ll))
+  e <- dsl_mix_comp_expr(as.call(c(as.name(x$dist), x$args)), default_obs = of, strict = FALSE)$expr
+  lp <- gllvam_write_densities(e)
+  if (is.null(x$censor)) return(lp)
+  tail <- ir_dist(sub("lpdf_", "", e[[1L]]))$tails
+  if (is.null(tail)) stop(sprintf("jaba.torch has no distribution function of %s(), so it does not take censor() of `%s`", x$dist, x$name), call. = FALSE)
+  tail <- lapply(tail, \(f) gllvam_put(f, c(as.list(e)[-(1:2)], list(x = of))))
+  at <- \(end) as.name(sprintf(".%s_at_%s", x$name, end))
+  bquote((1 - .(at("lower")) - .(at("upper"))) * (.(lp)) + .(at("lower")) * .(tail$lower) + .(at("upper")) * .(tail$upper))
+}
+
+# The densities of a probability or a mean on its link scale, which mixture() writes
+link_densities <- list(
+  dbern_logit = quote(-softplus((1 - 2 * x) * eta)),
+  dbern_probit = quote(log_pnorm((2 * x - 1) * eta)),
+  dbern_cloglog = quote(x * log(-expm1(-exp(eta))) - (1 - x) * exp(eta)),
+  dpois_log = quote(x * log_lambda - exp(log_lambda) - lgamma(x + 1)))
+
+# Writes out every lpdf_<density>(y, arguments)
+gllvam_write_densities <- function(e) {
+  if (!is.call(e)) return(e)
+  f <- if (is.name(e[[1L]])) as.character(e[[1L]]) else ""
+  if (!startsWith(f, "lpdf_")) return(as.call(c(e[[1L]], lapply(as.list(e)[-1L], \(a) if (dsl_is_empty(a)) a else gllvam_write_densities(a)))))
+  d <- sub("lpdf_", "", f)
+  formula <- link_densities[[d]] %||% ir_dist(d)$formula
+  if (is.null(formula)) stop(sprintf("jaba.torch has no smooth log density of %s()", sub("^d_?", "", d)), call. = FALSE)
+  gllvam_put(formula, c(as.list(e)[-(1:2)], list(x = e[[2L]])))
+}
+
+# Puts the arguments into a formula; log(exp(a)) is a
+gllvam_put <- function(formula, args) {
+  short <- function(e) {
+    if (!is.call(e)) return(e)
+    e <- as.call(c(e[[1L]], lapply(as.list(e)[-1L], \(a) if (dsl_is_empty(a)) a else short(a))))
+    if (identical(e[[1L]], quote(log)) && is.call(e[[2L]]) && identical(e[[2L]][[1L]], quote(exp))) e[[2L]][[2L]] else e
+  }
+  short(do.call(substitute, list(formula, args)))
+}
+
+# Element i of a vector that is written as w, w[g, ] or c(a, b)
+gllvam_element <- function(w, i, of) {
+  if (is.name(w)) return(call("[", w, i))
+  if (identical(w[[1L]], quote(c))) return(w[[i + 1L]])
+  if (!identical(w[[1L]], quote(`[`)) || !dsl_is_empty(w[[length(w)]])) {
+    stop(sprintf("the weights of mixture() in `%s` must be a variable for jaba.torch, such as w or w[g, ]", of), call. = FALSE)
+  }
+  w[[length(w)]] <- i
+  w
+}
+
+# A part of an expression that is not smooth reads data only (the scan stops at the others): its value becomes a column. A choice between
+# two expressions, ifelse(column, a, b), is then column * a + (1 - column) * b. Returns list(e, data = the new columns)
+gllvam_fold <- function(e, g, n, prefix) {
+  data <- list()
+  known <- \(e) length(all.vars(e)) > 0L && all(all.vars(e) %in% names(g$data))
+  walk <- function(e) {
+    if (!is.call(e)) return(e)
+    kinked <- is.name(e[[1L]]) && as.character(e[[1L]]) %in% gllvam_kinked
+    if (kinked && known(e)) {
+      x <- as.numeric(eval(e, g$data, g$model$env %||% baseenv()))
+      v <- sprintf(".%s_%d", prefix, length(data) + 1L)
+      if (!length(x) %in% c(1L, n)) graph_stop(sprintf("`%s` has %d values for the %d rows of `%s`.", deparse1(e), length(x), n, prefix))
+      data[[v]] <<- rep_len(x, n)
+      return(as.name(v))
+    }
+    e <- as.call(c(e[[1L]], lapply(as.list(e)[-1L], \(a) if (dsl_is_empty(a)) a else walk(a))))
+    if (kinked && identical(e[[1L]], quote(ifelse))) bquote(.(e[[2L]]) * (.(e[[3L]])) + (1 - .(e[[2L]])) * (.(e[[4L]]))) else e
+  }
+  list(e = walk(e), data = data)
+}
+
+# The data of censored outcomes: a value beyond a limit is moved to the limit, and two columns mark those rows
+gllvam_censored <- function(g) {
+  for (x in g$nodes) if (!is.null(x$censor)) {
+    y <- g$data[[x$name]]
+    lim <- \(b, none) if (is.null(b)) none else eval(b, g$data, g$model$env %||% baseenv())
+    low <- lim(x$censor$lower, -Inf)
+    up <- lim(x$censor$upper, Inf)
+    g$data[[sprintf(".%s_at_lower", x$name)]] <- as.numeric(!is.na(y) & y <= low)
+    g$data[[sprintf(".%s_at_upper", x$name)]] <- as.numeric(!is.na(y) & y >= up)
+    g$data[[x$name]] <- pmin(pmax(y, low), up)
+  }
+  g
+}
+
+# The normal distribution in which the nodes of a latent variable are placed: its own, or for another smooth density on all numbers one
+# with the same location and three times its scale (the tails may be heavy). NULL when there is none
+gllvam_base <- function(x) {
+  if (x$dist == "normal") return(x$args)
+  w <- dsl_dist_table()[[x$dist]]
+  if (!is.function(w$ir) || is.null(ir_dist(as.character(w$ir(x$args)[[1L]]))$formula)) return(NULL)
+  d <- dist_of_word(x$dist)
+  if (d$discrete || !identical(d$support, c(-Inf, Inf)) || is.null(d$scale)) return(NULL)
+  lapply(list(mu = d$location, sigma = call("*", 3, d$scale)), \(e) do.call(substitute, list(e, x$args)))
+}
+
+# The latent variables that an expression sums over units, such as sum(theta) or mean(theta[, 1]): then the units are not independent
+gllvam_pools <- function(e, latents) {
+  calls <- Filter(\(x) is.name(x[[1L]]) && as.character(x[[1L]]) %in% c("sum", "mean", "prod", "colSums"), dsl_calls(e))
+  reads <- unlist(lapply(calls, graph_reads, nodes = latents), recursive = FALSE)
+  unique(unlist(lapply(reads, \(r) if (length(r$index) == 0L || r$index[1L] == "") r$var)))
 }
 
 # The transform of a parameter to a scale without bounds: from the range of the word and the shape of a draw, for
@@ -246,6 +361,9 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
   )
   reasons <- character()
 
+  # Step A: put the `<-` lines into their readers
+  inline_all <- graph_inliner(g)
+
   # Scan all nodes for structural traits
   for (x in nodes) {
     if (isTRUE(dist_is_chain(x$dist)) && (x$observed || x$name %in% latents || x$dist == "markov")) {
@@ -256,7 +374,7 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
       bitset[["has_nonsmooth"]] <- TRUE
       reasons <- c(reasons, sprintf("node `%s`: nonsmooth distribution `%s`", x$name, x$dist))
     }
-    sf <- gllvam_scan_expr_features(as.call(c(list(quote(c)), unname(x$args))), unknowns)
+    sf <- gllvam_scan_expr_features(inline_all(as.call(c(list(quote(c)), unname(x$args), x$mixture$weight, x$mixture$comps))), unknowns)
     if (length(sf$nonsmooth) > 0L) {
       bitset[["has_nonsmooth"]] <- TRUE
       reasons <- c(reasons, sprintf("node `%s`: %s", x$name, paste(sf$nonsmooth, collapse = "; ")))
@@ -270,9 +388,6 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
     reasons <- c(reasons, "graph contains cut_from() feedback cut")
   }
 
-  # Step A: put the `<-` lines into their readers
-  inline_all <- graph_inliner(g)
-
   # Step B: Partition discrete vs continuous integrated latents; standardize continuous normal latents in topo order
   lat_order <- intersect(names(nodes), latents)
   disc_lats <- Filter(\(v) isTRUE(nodes[[v]]$dist %in% c("categorical", "bernoulli")), lat_order)
@@ -283,9 +398,10 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
   z_syms <- character()
   for (lv in cont_lats) {
     nd <- nodes[[lv]]
-    if (!isTRUE(nd$dist %in% c("normal", "multi_normal"))) {
+    if (!isTRUE(nd$dist == "multi_normal") && is.null(nd$args <- gllvam_base(nd))) {
       bitset[["has_nonlinear_latent"]] <- TRUE
-      reasons <- c(reasons, sprintf("latent `%s` has non-Gaussian distribution `%s`", lv, nd$dist %||% "unknown"))
+      reasons <- c(reasons, sprintf("the latent variable `%s` ~ %s() is not one that jaba.torch integrates. Write it as a function of one that is, for example z ~ normal(0, 1) |> latent() and %s <- exp(z)",
+        lv, nd$dist, lv))
       next
     }
     if (nd$dist == "multi_normal") {
@@ -335,9 +451,8 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
     }
   }
 
-  # Step C: Unwrap outcomes, inline, substitute standardized latents, symbolically affine-decompose
+  # Step C: the link and the expression of each outcome, and which latent variables it reads with which index
   outcomes <- list()
-  fixed_parts <- list()
   latent_parts <- list()
   for (ov in observed) {
     nd <- nodes[[ov]]
@@ -347,30 +462,21 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
       reasons <- c(reasons, lk$why)
       next
     }
-    eta_std <- graph_substitute(graph_substitute(inline_all(lk$eta), std_map), std_bare)
-    dec <- ir_linear_form(gllvam_open_functions(eta_std, z_syms), z_syms)
-    if (is.null(dec$terms)) {
-      bitset[["has_nonlinear_latent"]] <- TRUE
-      reasons <- c(reasons, sprintf("outcome `%s`: %s", ov, dec$why %||% "it sums over a latent variable"))
-      next
-    }
     outcomes[[ov]] <- list(dist = lk$dist, link = lk$link)
-    fixed_parts[[ov]] <- dec$c0
+    # Any smooth expression will do. Only which latent variables it reads is asked here, and by which index: u[person, block] belongs to
+    # its first axis
+    all <- as.call(c(quote(c), lapply(c(list(lk$eta), unname(lk$extra)), \(e) graph_substitute(graph_substitute(inline_all(e), std_map), std_bare))))
     by_plate <- list()
-    for (zk in names(dec$terms)) {
-      m <- regexec("^(\\.z_[^\\[]+)\\[(.+)\\]$", zk)
-      parts <- regmatches(zk, m)[[1L]]
-      if (length(parts) == 3L) {
-        pl_raw <- trimws(parts[3L])
-        # Multi-axis indexing like u[person, block] belongs to the first (primary) plate axis
-        pl <- trimws(strsplit(pl_raw, ",", fixed = TRUE)[[1L]][1L])
-        zbase <- parts[2L]
-      } else {
-        pl <- ".global"; zbase <- zk
-      }
-      by_plate[[pl]][[zbase]] <- dec$terms[[zk]]$coef
+    for (r in graph_reads(all, z_syms)) {
+      pl <- if (length(r$index) > 0L) r$index[1L] else ".global"
+      by_plate[[pl]] <- union(by_plate[[pl]], sub("^\\.z_", "", r$var))
     }
     latent_parts[[ov]] <- by_plate
+    pooled <- gllvam_pools(all, c(z_syms, disc_lats))
+    if (length(pooled) > 0L) {
+      bitset[["has_nonlinear_latent"]] <- TRUE
+      reasons <- c(reasons, sprintf("outcome `%s`: it sums `%s` over the units, so the units are not independent", ov, sub("^\\.z_", "", pooled[1L])))
+    }
   }
 
   # Step D: Plate sizes, primary Layer 1 plate, bifactor star-tree check, Layer 2 (GMRF + smooth) & Layer 3 h
@@ -422,8 +528,7 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
   prim_n <- if (!is.na(primary_plate)) plate_sizes[[primary_plate]] else NA_integer_
   for (ov in names(latent_parts)) {
     for (pl in names(latent_parts[[ov]])) {
-      for (zb in names(latent_parts[[ov]][[pl]])) {
-        orig_v <- sub("^\\.z_", "", zb)
+      for (orig_v in latent_parts[[ov]][[pl]]) {
         v_n1 <- as.integer((dims[[orig_v]] %||% 1L)[1L])
         is_primary <- identical(pl, primary_plate) ||
           (!is.na(prim_n) && identical(v_n1, prim_n) &&
@@ -492,9 +597,8 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
     counts = list(d_theta = d_theta, is_bifactor = is_bifactor, C_classes = C_classes, dim_h = as.integer(sum(h_dim))),
     refusal_reasons = unique(reasons),
     slot1_outcomes = outcomes,
-    slot2_fixed = fixed_parts,
     slot3_latent = list(
-      layer1_cont = list(vars = l1_cont_vars, plate = primary_plate, by_outcome = latent_parts),
+      layer1_cont = list(vars = l1_cont_vars, plate = primary_plate),
       layer1_disc = list(vars = disc_lats),
       layer2_u = list(gmrf_blocks = gmrf_blocks, smooth_blocks = smooth_blocks)
     ),
@@ -521,11 +625,7 @@ graph_gllvam_validate <- function(view, method = NULL) {
   }
   errs <- character()
   if (!isTRUE(view$certified)) {
-    active <- names(view$feature_bitset)[view$feature_bitset]
-    errs <- c(errs, sprintf("Non-GLLVAM structural flags active: %s", paste(active, collapse = ", ")))
-    if (length(view$refusal_reasons) > 0L) {
-      errs <- c(errs, paste0("  - ", view$refusal_reasons))
-    }
+    errs <- paste0("- ", view$refusal_reasons)
   }
   caps <- if (inherits(method, "jaba_method")) method$capabilities else NULL
   if (!is.null(caps)) {
@@ -546,11 +646,7 @@ graph_gllvam_validate <- function(view, method = NULL) {
     }
   }
   if (length(errs) > 0L) {
-    stop(paste(c(
-      "Graph is not eligible for this GLLVAM backend:",
-      errs,
-      "Fallback: run fit(g, jaba.rcpp::gibbs()) (or fit(g, jaba.rcpp::ecm()) for point estimation)."
-    ), collapse = "\n"), call. = FALSE)
+    graph_stop("jaba.torch cannot fit this model:", more = c(errs, "Fit it with another method: ecm(), gibbs() or nuts()."))
   }
   invisible(TRUE)
 }

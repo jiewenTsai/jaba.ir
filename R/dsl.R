@@ -454,6 +454,19 @@ dsl_parse_lhs_vars <- function(lhs) {
     deparse1(lhs), call. = FALSE)
 }
 
+# What an unknown distribution may have been meant to be: a name that is spelled nearly the same, or begins as the R or BUGS name does
+# (dnorm, norm), or the two that are a t distribution with 1 degree of freedom
+dsl_near_dist <- function(rhs) {
+  if (!is.call(rhs) || !is.name(rhs[[1L]])) return("")
+  f <- as.character(rhs[[1L]])
+  words <- names(dsl_dist_table())
+  short <- sub("^d", "", f)
+  near <- c(cauchy = "student_t(1, location, scale)", half_cauchy = "half_t(1, scale)")[f]
+  if (is.na(near)) near <- words[startsWith(words, short) & nchar(short) > 2L | utils::adist(f, words)[1L, ] <= max(1L, nchar(f) %/% 4L)]
+  if (length(near) == 0L) return(sprintf("\n  `%s()` is not one. They are: %s, and those of register_distribution().", f, paste(words, collapse = ", ")))
+  sprintf("\n  `%s()` is not one. Did you mean %s?", f, paste0("`", near, "`", collapse = " or "))
+}
+
 # Turn a single `obs ~ dist(...)` or `{ obs1 ~ dist1(...); obs2 ~ dist2(...) }` into log density call expressions
 # Returns list(expr = call, targets = character)
 dsl_mix_comp_expr <- function(comp, default_obs = NULL, strict = TRUE) {
@@ -462,7 +475,7 @@ dsl_mix_comp_expr <- function(comp, default_obs = NULL, strict = TRUE) {
       stop("jaba_model: mixture() target must be a variable name: ", deparse1(obs_sym), call. = FALSE)
     }
     if (!is.call(rhs) || !is.name(rhs[[1]]) || !as.character(rhs[[1]]) %in% names(dsl_dist_table())) {
-      stop("jaba_model: mixture() component must be a distribution call: ", deparse1(rhs), call. = FALSE)
+      stop("jaba_model: mixture() component must be a distribution call: ", deparse1(rhs), dsl_near_dist(rhs), call. = FALSE)
     }
     m <- dsl_match(rhs, as.character(obs_sym))
     spec <- dsl_dist_table()[[m$dist]]
@@ -654,7 +667,7 @@ dsl_statement <- function(s, strict = TRUE) {
     return(list(kind = "determ", name = name, value = dsl_rename_funs(base_rhs, strict = strict)))
   }
 
-  if (!is_dist) stop("jaba_model: the right side of `~` must be a distribution: ", deparse1(s), call. = FALSE)
+  if (!is_dist) stop("jaba_model: the right side of `~` must be a distribution: ", deparse1(s), dsl_near_dist(base_rhs), call. = FALSE)
   m <- dsl_match(base_rhs, name)
   m$observed <- merge_manifest(m$observed, name)
   m$args <- lapply(m$args, dsl_rename_funs, strict = strict)
@@ -2185,6 +2198,25 @@ dsl_new_name <- function(ctx, v) {
   v
 }
 
+# A matrix argument written out with unknowns, matrix(c(1, rho, rho, 1), 2, 2): becomes a computed matrix, one statement for each element.
+# Returns list(name = the argument, code = these statements); any other argument is returned as it is
+dsl_written_matrix <- function(e, ctx, label) {
+  if (!is.call(e) || !identical(e[[1L]], quote(matrix)) || all(all.vars(e) %in% ctx$data_names)) return(list(name = e))
+  m <- as.list(match.call(matrix, e))[-1L]
+  size <- lapply(m[setdiff(names(m), "data")], dsl_eval, ctx = ctx)
+  cells <- if (is.call(m$data) && identical(m$data[[1L]], quote(c))) as.list(m$data)[-1L] else list()
+  K <- as.integer(size$nrow %||% size$ncol %||% 0)
+  if (length(cells) != K^2 || K < 2L || (size$ncol %||% K) != K || any(vapply(cells, dsl_rows, 1L, dims = ctx$dims) != 1L)) {
+    stop(sprintf("jaba_model: `%s` is a square matrix with every element written out, one number each, such as matrix(c(1, rho, rho, 1), 2, 2); got %s",
+      label, deparse1(e)), call. = FALSE)
+  }
+  v <- dsl_new_name(ctx, label)
+  at <- matrix(seq_len(K^2), K, K, byrow = isTRUE(size$byrow))
+  ctx$dims[[v]] <- c(K, K)
+  code <- lapply(seq_len(K^2), \(k) call("<-", call("[", as.name(v), row(at)[k], col(at)[k]), dsl_index(cells[[at[k]]], ctx$dims, 1L, quote(i))))
+  list(name = as.name(v), code = code)
+}
+
 # multi_normal(sd =, corr =): first write the covariance matrix <name>_cov[r, c] <- sd[r] * sd[c] * corr[r, c]; one
 # for each row when sd or corr varies with row i. Returns list(args = the arguments with cov in their place, code =
 # these statements)
@@ -2515,6 +2547,11 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
       }
     }
 
+    for (nm in intersect(names(s$args), dsl_dist_table()[[s$dist]]$mat)) {
+      m <- dsl_written_matrix(s$args[[nm]], ctx, paste0(s$name, "_", nm))
+      s$args[[nm]] <- m$name
+      out <- c(out, m$code)
+    }
     if (!is.null(s$value)) s$value <- dsl_matmul(s$value, ctx)
     if (!is.null(s$args)) s$args <- lapply(s$args, dsl_matmul, ctx = ctx)
     if (!is.null(s$mixture)) {

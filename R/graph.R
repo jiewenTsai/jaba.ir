@@ -12,7 +12,8 @@
 #' Build the graph of a model and its data
 #'
 #' `jaba_graph()` puts a model and its data together. The graph holds the statements as you wrote them and one copy of
-#' the data; nothing is expanded to rows until it is needed. `print()` shows it as a tree, `as.data.frame()` as a table.
+#' the data; nothing is expanded to rows until it is needed. `print()` shows it as a tree, `as.data.frame()` and
+#' `summary()` as a table. `by person` in the tree means that the variable is read with the index column `person`.
 #'
 #' @param model A model from [jaba_model()].
 #' @param data Named list of data.
@@ -83,7 +84,8 @@ graph_node <- function(s) {
   }
   dim_expr <- if (stoch) find_dim(rhs) else NULL
   list(name = paste(vars, collapse = ", "), vars = vars, lhs = lhs, op = if (stoch) "~" else "<-",
-    rhs = if (stoch) strip(rhs) else rhs, dim_expr = dim_expr, dist = dist, args = if (stoch) parsed$args, observed = isTRUE(parsed$observed), mark = parsed$method$name,
+    rhs = if (stoch) strip(rhs) else rhs, dim_expr = dim_expr, dist = dist, args = if (stoch) parsed$args,
+    mixture = parsed$mixture, observed = isTRUE(parsed$observed), mark = parsed$method$name,
     censor = parsed$censor, fixed = !is.null(parsed$fix), fix = parsed$fix, as_data = parsed$as_data, ordered = parsed$ordered,
     lower = parsed$lower, upper = parsed$upper)
 }
@@ -223,8 +225,18 @@ graph_size <- function(g) {
 }
 graph_dims <- function(g) lapply(graph_size(g), `[[`, "dim")
 
-# The model with its names, sizes, index columns and outcomes checked, and the data with numbers for the names of the coordinates.
-# The unit is the statement: nothing is expanded to the rows of the data
+# The values at which fix() holds the elements of v, NA where it holds none
+graph_held <- function(g, v) {
+  at <- if (is.null(g$nodes[[v]]$fix)) NA_real_ else as.numeric(eval(g$nodes[[v]]$fix, g$data, g$model$env %||% baseenv()))
+  rep_len(at, prod(graph_size(g)[[v]]$dim))
+}
+
+# The unit is the statement: nothing is expanded to the rows of the data. The data with numbers for the names of the coordinates are
+# graph_data()
+#' @rdname graph_method
+#' @details `graph_translated()` gives the model with its names, sizes, index columns and outcomes checked, as [dsl_translate()] writes it;
+#'   `graph_ir()` the same with one entry for each row of the data. Both are kept with the graph, so that a method does not repeat them.
+#' @export
 graph_translated <- function(g) {
   if (is.null(g$cache$translated)) {
     graph_check_predictions(g)
@@ -238,7 +250,8 @@ graph_translated <- function(g) {
   g$cache$translated
 }
 
-# The IR: one entry for each row of the data, for the engines that work by row
+#' @rdname graph_method
+#' @export
 graph_ir <- function(g) {
   if (is.null(g$cache$ir)) {
     tr <- graph_translated(g)
@@ -259,7 +272,8 @@ graph_tag <- function(g, x) {
   n <- prod(s$dim)
   shape <- if (length(s$dim) > 1L) sprintf("%s values", paste(s$dim, collapse = " x ")) else sprintf("%d value%s", n, if (n == 1) "" else "s")
   seen <- if (x$observed || s$observed > 0L) if (s$observed == n) "observed" else sprintf("%d observed", s$observed)
-  sprintf("  [%s]", paste(c(shape, seen, graph_treatment(g, x$name)), collapse = ", "))
+  by <- graph_columns(g)[[x$name]]
+  sprintf("  [%s]", paste(c(shape, if (length(by) > 0L) paste("by", paste(by, collapse = ", ")), seen, graph_treatment(g, x$name)), collapse = ", "))
 }
 
 # How the actions that change the graph treat this variable, printed on the tree
@@ -342,7 +356,12 @@ graph_tree <- function(g, operations = FALSE, width = 80L) {
 
 graph_op <- function(e) if (is.name(e[[1L]])) as.character(e[[1L]]) else deparse1(e[[1L]])
 
+#' @param object A graph from `jaba_graph()`.
 #' @param row.names,optional Not used.
+#' @rdname jaba_graph
+#' @export
+summary.jaba_graph <- function(object, ...) as.data.frame(object)
+
 #' @rdname jaba_graph
 #' @export
 as.data.frame.jaba_graph <- function(x, row.names = NULL, optional = FALSE, ...) {

@@ -2,8 +2,8 @@
 # (half_normal is a truncated dnorm, beta_proportion is dbeta): dist_spec has the densities (names of the IR), dsl_dists
 # the words (names that a user writes). A registered distribution (R/register.R) has the same kind of record.
 # Other files keep no list of distribution names; they read this one with ir_dist() and dist_of_word().
-# The log densities are not here but in R/ir_logjoint.R: that is the independent reference and shares nothing with this
-# file. Names of Stan, classes of torch and conjugate steps are not here either
+# The log densities are here as expressions (formula), for an engine that differentiates them. R/ir_logjoint.R has its own:
+# that is the independent reference and shares nothing with this file. Names of Stan, classes of torch and conjugate steps are not here either
 
 # ---- Densities ----
 
@@ -17,11 +17,14 @@
 # - rand(n, a): n draws; mean(n, a): the mean. a has the evaluated arguments. A density with vec is computed one row at a
 #   time, and n is 1
 # - prob(a): the probabilities of the categories 1..K; the mean is sum(k * prob)
+# - formula: the log density, one expression in x and the arguments; tails = list(lower, upper): log P(x <= q) and log P(x > q), for
+#   censored data. Only for densities that are smooth in their arguments; softplus(), log_cosh(), log_pnorm() and expm1() keep the tails
 # - bugs: when BUGS writes the arguments in another way than args, list(pos = order of the positional arguments,
 #   alt = other names). A value of alt is dist_alt(standard name, conversion); the conversion may use other arguments of
 #   the same statement (from lambda to scale in dweib needs shape)
 density_of <- function(args, support = c(-Inf, Inf), discrete = FALSE, classes = NULL, location = NULL, scale = NULL, log = FALSE,
-    vec = NULL, out = "scalar", rand = NULL, mean = NULL, prob = NULL, bugs = NULL) {
+    vec = NULL, out = "scalar", rand = NULL, mean = NULL, prob = NULL, bugs = NULL,
+    formula = NULL, tails = NULL) {
   mget(names(formals()))
 }
 
@@ -122,6 +125,33 @@ dist_spec <- list(
   dpc_sd = density_of(c("u", "alpha"), c(0, Inf), rand = \(n, a) stats::rexp(n, -log(a$alpha) / a$u)),
   dpc_prec = density_of(c("u", "alpha"), c(0, Inf), rand = \(n, a) 1 / stats::rexp(n, -log(a$alpha) / a$u)^2)
 )
+
+density_expressions <- list(
+  dnorm = quote(-((x - mean) / sd)^2 / 2 - log(sd) - 0.91893853320467267),
+  dlnorm = quote(-((log(x) - meanlog) / sdlog)^2 / 2 - log(sdlog) - log(x) - 0.91893853320467267),
+  dlogis = quote(-(x - location) / scale - 2 * softplus(-(x - location) / scale) - log(scale)),
+  dt = quote(lgamma((df + 1) / 2) - lgamma(df / 2) - log(df * 3.1415926535897931) / 2 - log(sigma) - (df + 1) / 2 * log1p(((x - mu) / sigma)^2 / df)),
+  dexp = quote(log(rate) - rate * x),
+  dgamma = quote((shape - 1) * log(x) - x / scale - lgamma(shape) - shape * log(scale)),
+  dinvgamma = quote(-(shape + 1) * log(x) - 1 / (rate * x) - lgamma(shape) - shape * log(rate)),
+  dweib = quote(log(shape / scale) + (shape - 1) * log(x / scale) - (x / scale)^shape),
+  dbeta = quote(lgamma(shape1 + shape2) - lgamma(shape1) - lgamma(shape2) + (shape1 - 1) * log(x) + (shape2 - 1) * log1p(-x)),
+  dshash = quote(-sinh(tau * asinh((x - mu) / sigma) - nu)^2 / 2 - 0.91893853320467267 + log_cosh(tau * asinh((x - mu) / sigma) - nu) +
+    log(tau / sigma) - log1p(((x - mu) / sigma)^2) / 2),
+  dbern = quote(log(x * prob + (1 - x) * (1 - prob))),
+  dbin = quote(lgamma(size + 1) - lgamma(x + 1) - lgamma(size - x + 1) + x * log(prob) + (size - x) * log1p(-prob)),
+  dnegbin = quote(lgamma(x + size) - lgamma(size) - lgamma(x + 1) + size * log(prob) + x * log1p(-prob)),
+  dpois = quote(x * log(lambda) - lambda - lgamma(x + 1)),
+  dzipois = quote((x == 0) * log(zi + (1 - zi) * exp(-lambda)) + (x > 0) * (log1p(-zi) + x * log(lambda) - lambda - lgamma(x + 1))))
+density_tails <- list(
+  dnorm = list(lower = quote(log_pnorm((x - mean) / sd)), upper = quote(log_pnorm((mean - x) / sd))),
+  dlnorm = list(lower = quote(log_pnorm((log(x) - meanlog) / sdlog)), upper = quote(log_pnorm((meanlog - log(x)) / sdlog))),
+  dlogis = list(lower = quote(-softplus((location - x) / scale)), upper = quote(-softplus((x - location) / scale))),
+  dexp = list(lower = quote(log(-expm1(-rate * x))), upper = quote(-rate * x)),
+  dweib = list(lower = quote(log(-expm1(-(x / scale)^shape))), upper = quote(-(x / scale)^shape)))
+for (d in names(density_expressions)) dist_spec[[d]]$formula <- density_expressions[[d]]
+for (d in names(density_tails)) dist_spec[[d]]$tails <- density_tails[[d]]
+rm(density_expressions, density_tails, d)
 
 # ---- Words ----
 

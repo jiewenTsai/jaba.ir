@@ -122,7 +122,9 @@ graph_same_size <- function(g, a, b) identical(prod(graph_size(g)[[a]]$dim), pro
 # a * (theta - b) is the unit of theta)
 graph_outer_scale <- function(g, cols, handled) {
   unknown <- graph_unknown(g)
-  terms <- unlist(lapply(g$nodes, \(x) graph_products(graph_unfold(g, x$rhs))), recursive = FALSE, use.names = FALSE)
+  inline <- graph_inliner(g)
+  # Only the lines of the model: a computed line is inside its readers, and one without readers is a result, such as a reliability
+  terms <- unlist(lapply(Filter(\(x) x$op == "~", g$nodes), \(x) graph_products(inline(x$rhs))), recursive = FALSE, use.names = FALSE)
   with_handled <- character()
   pairs <- list()
   for (factors in terms) {
@@ -145,33 +147,6 @@ graph_outer_scale <- function(g, cols, handled) {
   v <- vapply(pairs, `[`, "", 1L)
   # by: which one is the scale of each variable
   structure(unique(v), by = split(vapply(pairs, `[`, "", 2L), factor(v, unique(v))))
-}
-
-# Replace a computed node by its expression. When it is read with an index (rr[rater]), keep the index columns of the
-# nodes inside: add that index to the references without an index
-graph_unfold <- function(g, e, depth = 0L) {
-  if (missing(e) || is.null(e) || depth > 20L) return(e)
-  ref <- is.call(e) && identical(e[[1L]], as.name("[")) && is.name(e[[2L]])
-  v <- if (is.name(e)) as.character(e) else if (ref) as.character(e[[2L]]) else ""
-  if (v %in% names(g$nodes)) {
-    x <- g$nodes[[v]]
-    if (x$op == "~") return(e)
-    inner <- graph_unfold(g, x$rhs, depth + 1L)
-    if (!ref) return(inner)
-    return(graph_index(g, inner, as.list(e)[-(1:2)], v))
-  }
-  if (is.call(e)) for (i in seq_along(e)[-1L]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- graph_unfold(g, e[[i]], depth)
-  e
-}
-
-graph_index <- function(g, e, index, of) {
-  if (is.name(e) && as.character(e) %in% names(g$nodes)) {
-    return(if (graph_same_size(g, as.character(e), of)) as.call(c(list(as.name("["), e), index)) else e)
-  }
-  if (is.call(e) && !identical(e[[1L]], as.name("["))) {
-    for (i in seq_along(e)[-1L]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- graph_index(g, e[[i]], index, of)
-  }
-  e
 }
 
 # The factors of every product term in an expression: sums and differences are expanded, products are distributed, and the

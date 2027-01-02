@@ -3,6 +3,7 @@
 \name{jaba_graph}
 \alias{jaba_graph}
 \alias{print.jaba_graph}
+\alias{summary.jaba_graph}
 \alias{as.data.frame.jaba_graph}
 \alias{plot.jaba_graph}
 \alias{plot.jaba_graph_fit}
@@ -11,6 +12,8 @@
 jaba_graph(model, data, coords = NULL)
 
 \method{print}{jaba_graph}(x, operations = FALSE, width = getOption("width"), ...)
+
+\method{summary}{jaba_graph}(object, ...)
 
 \method{as.data.frame}{jaba_graph}(x, row.names = NULL, optional = FALSE, ...)
 
@@ -34,6 +37,8 @@ branches. \code{TRUE} prints one branch per operation.}
 
 \item{...}{Not used.}
 
+\item{object}{A graph from \code{jaba_graph()}.}
+
 \item{row.names, optional}{Not used.}
 
 \item{show_determ}{\code{FALSE} leaves out the variables that are computed from others.}
@@ -45,7 +50,8 @@ An object of class \code{jaba_graph}.
 }
 \description{
 \code{jaba_graph()} puts a model and its data together. The graph holds the statements as you wrote them and one copy of
-the data; nothing is expanded to rows until it is needed. \code{print()} shows it as a tree, \code{as.data.frame()} as a table.
+the data; nothing is expanded to rows until it is needed. \code{print()} shows it as a tree, \code{as.data.frame()} and
+\code{summary()} as a table. \code{by person} in the tree means that the variable is read with the index column \code{person}.
 }
 \details{
 \code{plot()} draws the same graph: one node for each statement, with the numbers that it holds and what an operation such as

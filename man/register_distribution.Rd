@@ -62,6 +62,9 @@ variance, are always there: \code{v ~ half_t_var(3, 1)} says that \code{sqrt(v)}
 step in \code{ecm()}. \code{jaba.torch} takes a registered prior of a parameter under its own name, with the arguments in the order
 of \code{args} and the transform that follows from \code{support} (all numbers, positive numbers, or between 0 and 1). It needs the
 density in Python under the same name, written with \verb{@register_prior} of pyjaba, and stops at a name that it does not know.
+For a response or a latent variable it needs nothing in Python: it differentiates the formula of \code{log_prob}, when that is one
+expression in \code{x} and the arguments (no braces, no assignment, no \code{ifelse()}) with functions that PyTorch has, such as \code{exp()},
+\code{log1p()}, \code{lgamma()} and \code{sinh()}. A latent variable also needs \code{location} and \code{scale}.
 
 \code{location}, \code{scale}, \code{symmetric} and \code{mean} say what the checks of a model cannot read from a function. With them a
 registered distribution gets the same answers as a built-in one: \code{graph_symmetries()} sees a change of sign, \code{fit()}

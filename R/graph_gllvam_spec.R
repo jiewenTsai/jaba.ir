@@ -32,7 +32,7 @@ spec_ast_to_json <- function(expr) {
     })
     return(list(kind = "index", target = target, idx = idx_list))
   }
-  args <- lapply(as.list(expr)[-1L], spec_ast_to_json)
+  args <- lapply(unname(as.list(expr)[-1L]), spec_ast_to_json)
   if (op == "-" && length(args) == 1L) return(list(kind = "call", fn = "neg", args = args))
   if (op == "+" && length(args) == 1L) return(args[[1L]])
   list(kind = "call", fn = op, args = args)
@@ -131,7 +131,7 @@ spec_canonical_prior_args <- function(dist, args, inline_fn) {
 #' @return A list with `spec`, `view`, and (when `out_dir` is provided) `spec_path` and `bin_path`.
 #' @export
 graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
-  g <- gllvam_coded(g)
+  g <- gllvam_censored(gllvam_coded(g))
   view <- graph_gllvam_view(g, allow_3pl = allow_3pl)
   graph_gllvam_validate(view)
 
@@ -185,26 +185,33 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
     nd <- nodes[[ov]]
     ov_info <- view$slot1_outcomes[[ov]]
     lk <- gllvam_extract_outcome_link(nd, allow_3pl = allow_3pl, disc_lats = l1_d_vars, inline_fn = inline_fn)
-    eta_inlined <- inline_fn(lk$eta)
-    extra_inlined <- lapply(lk$extra, inline_fn)
-    y_val <- g$data[[ov]]
-    n_ov <- as.integer(length(y_val))
+    yn <- nd$vars[1L]
+    gaps <- lapply(nd$vars, \(v) is.na(g$data[[v]]))
+    if (length(unique(gaps)) > 1L) graph_stop(sprintf("jaba.torch takes `%s` only when they are missing in the same rows.", ov), more = "Fit the model with gibbs() or nuts().")
+    n_ov <- as.integer(length(g$data[[yn]]))
+    fold <- function(e) {
+      f <- gllvam_fold(inline_fn(e), g, n_ov, paste0(yn, length(g$data)))
+      g$data[names(f$data)] <<- f$data
+      f$e
+    }
+    eta_inlined <- fold(lk$eta)
+    extra_inlined <- lapply(lk$extra, fold)
     ov_plate <- find_first_l1_plate(eta_inlined, n_ov)
     if (is.null(ov_plate) && !is.null(primary_plate) && length(g$data[[primary_plate]]) == n_ov) {
       ov_plate <- primary_plate
     }
     # Which data columns appear in this outcome with length n_ov?
-    ov_vars <- unique(c(ov, all.vars(eta_inlined), unlist(lapply(extra_inlined, all.vars))))
+    ov_vars <- unique(c(nd$vars, all.vars(eta_inlined), unlist(lapply(extra_inlined, all.vars))))
     ov_obs_cols <- Filter(function(vn) {
       vn %in% names(g$data) && is.null(dim(g$data[[vn]])) && length(g$data[[vn]]) == n_ov &&
-        !(vn %in% idx_scan$indexed_targets && vn != ov)
+        !(vn %in% idx_scan$indexed_targets && !vn %in% nd$vars)
     }, ov_vars)
     if (!is.null(ov_plate)) ov_obs_cols <- unique(c(ov_obs_cols, ov_plate))
     all_obs_cols <- unique(c(all_obs_cols, ov_obs_cols))
 
     extra_json <- if (length(extra_inlined) > 0L) lapply(extra_inlined, spec_ast_to_json) else empty_map
     outcomes_spec[[ov]] <- list(
-      name = ov,
+      name = yn,
       dist = ov_info$dist,
       link = ov_info$link,
       n_obs = n_ov,
@@ -215,6 +222,34 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
     )
   }
   n_obs <- as.integer(outcomes_spec[[1L]]$n_obs)
+  # A latent variable that is not normal: its nodes come from a normal distribution (gllvam_base()), and one more outcome with a row
+  # for each value has the log of the ratio of the two densities. Its columns are .prior_<v> and .unit_<v>, and .col_<v> for a matrix
+  for (lv in Filter(\(v) !nodes[[v]]$dist %in% c("normal", "multi_normal"), l1_c_vars)) {
+    nd <- nodes[[lv]]
+    dm <- as.integer(dims[[lv]] %||% 1L)
+    base <- gllvam_base(nd)
+    cols <- paste0(c(".unit_", ".col_")[seq_along(dm)], lv)
+    for (k in seq_along(dm)) g$data[[cols[k]]] <- as.vector(slice.index(array(0, dm), k))
+    unit <- as.name(cols[1L])
+    here <- as.call(c(quote(`[`), as.name(lv), lapply(cols, as.name)))
+    # Each name with one value per unit is read at its own unit
+    wide <- \(v) dm[1L] > 1L && identical(as.integer(dims[[v]] %||% dim(g$data[[v]]) %||% length(g$data[[v]]))[1L], dm[1L])
+    own <- function(e) {
+      if (is.name(e)) return(if (wide(as.character(e))) call("[", e, unit) else e)
+      if (!is.call(e)) return(e)
+      held <- if (identical(e[[1L]], quote(`[`))) 1:2 else 1L
+      as.call(c(as.list(e)[held], lapply(as.list(e)[-held], \(a) if (dsl_is_empty(a)) a else own(a))))
+    }
+    y <- paste0(".prior_", lv)
+    g$data[[y]] <- rep(0, prod(dm))
+    ratio <- call("-", gllvam_log_density(list(dist = nd$dist, args = lapply(nd$args, \(e) own(inline_fn(e)))), as.name(y)),
+      gllvam_log_density(list(dist = "normal", args = lapply(base, \(e) own(inline_fn(e)))), as.name(y)))
+    idx_scan$index_cols <- c(idx_scan$index_cols, cols)
+    all_obs_cols <- c(all_obs_cols, y, cols)
+    outcomes_spec[[y]] <- list(name = y, dist = "log_lik", link = "identity", n_obs = as.integer(prod(dm)), plate = cols[1L], obs_cols = I(c(y, cols)),
+      eta_ast = spec_ast_to_json(graph_substitute(ratio, stats::setNames(list(here), y))), extra_asts = empty_map)
+    nodes[[lv]]$args <- base
+  }
 
   index_cols <- unique(c(primary_plate, unlist(lapply(outcomes_spec, `[[`, "plate")), idx_scan$index_cols))
   index_cols <- intersect(index_cols, names(g$data))
@@ -236,7 +271,7 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
       val <- as.integer(match(as.character(val), lvls))
     }
     if (!is.numeric(val) && !is.logical(val)) next
-    clean_data[[nm]] <- if (nm %in% obs_names) {
+    clean_data[[nm]] <- if (nm %in% unlist(lapply(nodes[obs_names], `[[`, "vars"))) {
       as_num(val, nm, "observed outcome")
     } else if (is_idx) {
       flat <- as.double(val)
@@ -340,6 +375,7 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
   })
 
   # Layer 2 u & Layer 3 h parameter blocks (supporting ordered, fix, corr, cov, interval, simplex)
+  integrated <- graph_with(g, "integrate_out")
   prior_block_spec <- function(v, layer_tag) {
     nd <- nodes[[v]]
     dist <- nd$dist %||% "normal"
@@ -353,6 +389,7 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
 
     list(
       var = v,
+      integrated = v %in% integrated,
       layer = layer_tag,
       dist = dist,
       bijector = bij,

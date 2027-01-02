@@ -6,6 +6,8 @@
 \alias{method_for_graph}
 \alias{graph_integrals}
 \alias{graph_marked_model}
+\alias{graph_translated}
+\alias{graph_ir}
 \alias{graph_method_dots}
 \alias{graph_with}
 \title{For packages that fit graphs}
@@ -19,6 +21,10 @@ method_for_graph(method, g)
 graph_integrals(g, integral)
 
 graph_marked_model(g, integral = NULL, default = list())
+
+graph_translated(g)
+
+graph_ir(g)
 
 
 graph_method_dots(name, ...)
@@ -52,6 +58,9 @@ An engine makes its methods with \code{graph_method()} and registers a \code{fit
 \verb{jaba_method_<name>}. \code{graph_marked_model()} gives the model with the integration method of every variable written in.
 }
 \details{
+\code{graph_translated()} gives the model with its names, sizes, index columns and outcomes checked, as \code{\link[=dsl_translate]{dsl_translate()}} writes it;
+\code{graph_ir()} the same with one entry for each row of the data. Both are kept with the graph, so that a method does not repeat them.
+
 \code{method_for_graph()} is called first by \code{fit()}. A method with settings that follow from the graph, such as the number
 of latent variables, returns itself with these filled in; the default returns the method as it is.
 }

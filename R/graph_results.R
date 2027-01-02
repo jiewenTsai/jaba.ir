@@ -428,7 +428,7 @@ derived_limits <- function(f, v, level) {
     where <- do.call(rbind, lapply(given, \(u) data.frame(var = u, elem = seq_along(at[[u]]), name = same(ir_elem_names(ir, u, seq_along(at[[u]]))))))
     where <- where[match(same(rownames(V)), where$name), ]
     if (anyNA(where$elem)) stop(sprintf("confint(): there is no covariance on the scale of the variables that `%s` reads", v), call. = FALSE)
-    h <- pmax(1e-4 * sqrt(diag(V)), 1e-8)
+    h <- pmax(1e-4 * sqrt(diag(V)), 1e-8, na.rm = TRUE)
     J <- vapply(seq_along(h), \(j) {
       move <- \(s) {
         x <- at
@@ -438,6 +438,9 @@ derived_limits <- function(f, v, level) {
       (move(1) - move(-1)) / (2 * h[j])
     }, numeric(length(compute(at))))
     J <- matrix(J, ncol = length(h))
+    free <- is.na(unlist(Map(\(u, i) graph_held(g, u)[i], where$var, where$elem)))  # an element held by fix() has no covariance
+    J <- J[, free, drop = FALSE]
+    V <- V[free, free, drop = FALSE]
     out <- compute(at) + outer(sqrt(pmax(rowSums((J %*% V) * J), 0)), stats::qnorm(side))
   } else {
     worlds <- fit_worlds(f)

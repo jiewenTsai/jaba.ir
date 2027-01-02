@@ -43,7 +43,9 @@ The graph keeps the actions in the order you wrote them, and \code{print()} show
 \details{
 \itemize{
 \item \code{integrate_out()} averages over all values of the variables. A discrete variable is summed over its categories.
-\item \code{profile_out()} puts each variable at its best value, together with the other parameters. It must be the last action.
+\item \code{profile_out()} makes the variables ordinary parameters: no one integrates them out for each unit. A method that maximises puts them at
+their best value, together with the other parameters; \code{variational()} with a distribution for the parameters gives them one too. It must
+be the last action.
 \item \code{condition_out()} conditions on the sufficient statistic of the variable (conditional maximum likelihood).
 \item \code{cut_from()} estimates a variable without the information of one outcome. \code{gibbs()} leaves that outcome out of the step of the
 variable; \code{variational()} fits the model without the outcome first, and then the rest given that answer. The result is not

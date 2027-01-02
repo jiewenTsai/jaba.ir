@@ -328,3 +328,23 @@ test_that("the matrix distributions take their arguments by name, so a precision
   expect_identical(ir_compile(quote({x[1:2] ~ dmnorm(mean = m[1:2], cov = P[1:2, 1:2])}), d)$decls[[1L]]$dist, "dmnorm")
   expect_error(ir_compile(quote({logit(p) <- m[1]}), d), "the left side must be a variable, without a function", fixed = TRUE)
 })
+
+test_that("the formula of every density, and its tails, agree with the reference densities", {
+  env <- list2env(list(softplus = \(x) log1p(exp(x)), log_cosh = \(x) log(cosh(x)), log_pnorm = \(x) stats::pnorm(x, log.p = TRUE)), parent = baseenv())
+  at <- list(mean = 0.3, sd = 1.4, meanlog = 0.2, sdlog = 0.7, location = -0.2, scale = 1.3, df = 4, mu = 0.1, sigma = 0.8, rate = 1.7, shape = 2.2,
+    shape1 = 1.5, shape2 = 2.5, tau = 0.9, nu = 0.3, prob = 0.35, size = 6, lambda = 2.1, zi = 0.2)
+  checked <- character()
+  for (d in names(Filter(\(r) !is.null(r$formula), dist_spec))) {
+    r <- dist_spec[[d]]
+    a <- at[setdiff(all.vars(r$formula), "x")]
+    x <- if (d == "dbern") 0:1 else if (r$discrete) 0:5 else if (identical(r$support, c(0, 1))) c(0.2, 0.7) else if (r$support[1L] == 0) c(0.3, 2) else c(-1.5, 0.4, 2)
+    value <- \(e) eval(do.call(substitute, list(e, a)), list(x = x), env)
+    expect_equal(value(r$formula), vapply(x, ref_dists[[d]]$logd, 1, a = a), tolerance = 1e-10, label = d)
+    if (!is.null(r$tails)) {
+      expect_equal(value(r$tails$lower), vapply(x, ref_dists[[d]]$lcdf, 1, a = a, lower = TRUE), tolerance = 1e-10, label = paste(d, "below"))
+      expect_equal(value(r$tails$upper), vapply(x, ref_dists[[d]]$lcdf, 1, a = a, lower = FALSE), tolerance = 1e-10, label = paste(d, "above"))
+    }
+    checked <- c(checked, d)
+  }
+  expect_gt(length(checked), 14L)
+})

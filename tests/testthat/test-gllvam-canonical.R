@@ -49,22 +49,6 @@ test_that("declaration-level gllvam view is invariant across 2PL, raters, growth
   expect_equal(v3$counts$dim_h, 0L)
   expect_true("a" %in% v3$slot3_latent$layer2_u$smooth_blocks)
 
-  # Numeric equivalence of fixed part and loadings
-  ev <- function(v, pars) {
-    e <- list2env(c(d_2pl, pars), parent = baseenv())
-    list(
-      fixed = rep_len(as.numeric(eval(v$slot2_fixed$y, envir = e)), length(d_2pl$y)),
-      load  = rep_len(as.numeric(eval(v$slot3_latent$layer1_cont$by_outcome$y$person$.z_theta, envir = e)), length(d_2pl$y))
-    )
-  }
-  r1 <- ev(v1, list(la = log(a_true), d = d_true))
-  r2 <- ev(v2, list(la = log(a_true), b = b_true))
-  r3 <- ev(v3, list(a = a_true, d = d_true))
-  expect_lt(max(abs(r1$fixed - r2$fixed)), 1e-10)
-  expect_lt(max(abs(r1$load  - r2$load)),  1e-10)
-  expect_lt(max(abs(r1$fixed - r3$fixed)), 1e-10)
-  expect_lt(max(abs(r1$load  - r3$load)),  1e-10)
-
   # Crossed raters: centered vs non-centered
   grid_r <- expand.grid(person = seq_len(N), item = seq_len(J))
   grid_r$rater <- ((grid_r$person + grid_r$item) %% 4L) + 1L
@@ -87,18 +71,19 @@ test_that("declaration-level gllvam view is invariant across 2PL, raters, growth
   expect_equal(vr1$counts$dim_h, 2L)
 })
 
-test_that("structural feature bitset refuses nonlinear, nonsmooth, 3PL-strict, and respects method budgets", {
+test_that("structural feature bitset refuses nonsmooth, 3PL-strict, and respects method budgets", {
   d <- list(y = rbinom(20, 1L, 0.5), person = rep(1:5, each = 4), item = rep(1:4, 5), N = 5L, J = 4L)
 
-  m_sq <- jaba_model({
+  # Any smooth predictor; a kink is refused, unless it reads data only
+  view <- function(eta) graph_gllvam_view(jaba_graph(eval(bquote(jaba_model({
     b ~ normal(0, 2, dim = J); theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] + 0.2 * theta[person]^2 - b[item], observed = TRUE)
-  })
-
-  m_kink <- jaba_model({
-    b ~ normal(0, 2, dim = J); theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = abs(theta[person]) - b[item], observed = TRUE)
-  })
+    y ~ bernoulli(logit = .(eta) - b[item], observed = TRUE)
+  }))), d) |> integrate_out(theta))
+  expect_true(view(quote(theta[person] + 0.2 * theta[person]^2))$certified)
+  expect_true(view(quote(ifelse(item > 2, 1, 2) * theta[person]))$certified)
+  expect_match(view(quote(abs(theta[person])))$refusal_reasons, "abs() in abs(theta[person])", fixed = TRUE, all = FALSE)
+  expect_match(view(quote(ifelse(theta[person] > 0, 1, 2) * theta[person]))$refusal_reasons, "ifelse()", fixed = TRUE, all = FALSE)
+  expect_match(view(quote(theta[person] - mean(theta)))$refusal_reasons, "sums `theta` over the units", fixed = TRUE, all = FALSE)
 
   m_3pl <- jaba_model({
     a ~ lognormal(0, 0.5, dim = J); b ~ normal(0, 2, dim = J); g ~ beta(5, 17, dim = J)

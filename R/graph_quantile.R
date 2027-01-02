@@ -27,7 +27,7 @@ graph_note_loglik <- function(g) {
 # The value of an expression. NA when it contains unknowns or differs by row
 graph_number <- function(g, e) {
   if (is.null(e) || length(graph_roots(g, e)) > 0L) return(NA_real_)
-  v <- tryCatch(unique(as.numeric(eval(graph_unfold(g, e), graph_data(g), g$model$env))), error = \(e) NA_real_)
+  v <- tryCatch(unique(as.numeric(eval(graph_inliner(g)(e), graph_data(g), g$model$env))), error = \(e) NA_real_)
   if (length(v) == 1L) v else NA_real_
 }
 
@@ -39,7 +39,7 @@ graph_check_quantile_at <- function(g, lines, p) {
   # integrated
   held <- graph_with(g, c("integrate_out", "condition_out"))
   latent <- Filter(\(v) length(cols[[v]]) > 0L && !dist_is_discrete(g$nodes[[v]]$dist) && (length(held) == 0L || v %in% held), unknown)
-  terms <- unlist(lapply(lines, \(y) graph_products(graph_unfold(g, g$nodes[[y]]$args$mu))), recursive = FALSE, use.names = FALSE)
+  terms <- unlist(lapply(lines, \(y) graph_products(graph_inliner(g)(g$nodes[[y]]$args$mu))), recursive = FALSE, use.names = FALSE)
   reads <- lapply(terms, \(f) lapply(f, \(e) unique(graph_roots(g, e))))
   here <- intersect(unique(unlist(reads)), latent)
   # When the distribution of a random intercept reads the ability, this line also counts as reading the ability

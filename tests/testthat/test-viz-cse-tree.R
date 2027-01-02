@@ -65,7 +65,7 @@ test_that("plot() draws a graph with the statements and the treatments that prin
   on.exit(grDevices::dev.off())
   pic <- plot(g)
   label <- stats::setNames(pic$nodes$label, pic$nodes$id)
-  expect_identical(label[["b"]], "b\nnormal(0, tau)\n2 values, integrated out")
+  expect_identical(label[["b"]], "b\nnormal(0, tau)\n2 values, by item, integrated out")
   expect_identical(label[["tau"]], "tau\nhalf_normal(2)\n1 value")
   expect_identical(label[["y"]], "y\nbernoulli(logit = eta)\n6 values, observed")
   expect_setequal(paste(pic$edges$from, pic$edges$to), c("tau b", "theta eta", "b eta", "eta y"))

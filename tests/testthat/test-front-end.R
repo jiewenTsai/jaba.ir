@@ -365,3 +365,11 @@ test_that("stukel() is increasing and logistic at 0 for every sign of its parame
   }
   expect_equal(f(1, -0.5, 0), plogis(2 * log(1.5)))
 })
+
+test_that("an unknown distribution names the one that was meant", {
+  says <- function(e) tryCatch(eval(bquote(jaba_graph(jaba_model({y ~ .(e) |> manifest()}), list(y = 1:3)))), error = conditionMessage)
+  expect_match(says(quote(dnorm(0, 1))), "Did you mean `normal`?", fixed = TRUE)
+  expect_match(says(quote(norml(0, 1))), "Did you mean `normal`?", fixed = TRUE)
+  expect_match(says(quote(half_cauchy(0, 1))), "`half_t(1, scale)`", fixed = TRUE)
+  expect_match(says(quote(foo(1))), "They are: normal", fixed = TRUE)
+})

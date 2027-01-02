@@ -77,7 +77,7 @@ test_that("nn_monotone(), nn_mlp(), and softplus() compile cleanly in jaba_model
   g_mlp <- jaba_graph(m_mlp, d)
   expect_s3_class(g_mlp, "jaba_graph")
 
-  # Bad arity rejected cleanly by DSL translator and GLLVAM spec validator
+  # Bad arity rejected cleanly by DSL translator
   m_bad <- jaba_model({
     w1    ~ normal(0, 1, dim = c(J, H))
     theta ~ normal(0, 1, dim = N) |> latent()
@@ -85,5 +85,4 @@ test_that("nn_monotone(), nn_mlp(), and softplus() compile cleanly in jaba_model
     y     ~ bernoulli(logit = eta) |> manifest()
   })
   expect_error(dsl_translate(m_bad, d), "4 or 5 arguments")
-  expect_error(graph_gllvam_spec(jaba_graph(m_bad, d)), "has_nonlinear_latent")
 })

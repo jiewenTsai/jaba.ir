@@ -18,6 +18,9 @@ kept_names <- "normal_above_0" # what the export to jaba.torch calls normal(lowe
 #' step in `ecm()`. `jaba.torch` takes a registered prior of a parameter under its own name, with the arguments in the order
 #' of `args` and the transform that follows from `support` (all numbers, positive numbers, or between 0 and 1). It needs the
 #' density in Python under the same name, written with `@register_prior` of pyjaba, and stops at a name that it does not know.
+#' For a response or a latent variable it needs nothing in Python: it differentiates the formula of `log_prob`, when that is one
+#' expression in `x` and the arguments (no braces, no assignment, no `ifelse()`) with functions that PyTorch has, such as `exp()`,
+#' `log1p()`, `lgamma()` and `sinh()`. A latent variable also needs `location` and `scale`.
 #'
 #' `location`, `scale`, `symmetric` and `mean` say what the checks of a model cannot read from a function. With them a
 #' registered distribution gets the same answers as a built-in one: `graph_symmetries()` sees a change of sign, `fit()`
@@ -84,7 +87,8 @@ register_distribution <- function(name, args, log_prob, random = NULL, support =
     rand = function(n, a) {
       if (is.null(random)) stop(sprintf("%s() was registered without `random`, so it cannot be simulated", name), call. = FALSE)
       with_args(random, list(n), a)
-    }, mean = if (!is.null(mean)) \(n, a) with_args(mean, list(), a)), list(
+    }, mean = if (!is.null(mean)) \(n, a) with_args(mean, list(), a),
+    formula = if (identical(names(formals(log_prob)), c("x", args)) && !any(c("{", "<-", "function", "ifelse") %in% all.names(body(log_prob)))) body(log_prob)), list(
     logd = function(x, a) {
       out <- with_args(log_prob, list(x), a)
       if (length(out) != length(x)) {
