@@ -1,5 +1,9 @@
 # jaba.graph (development version)
 
+- `fit_scores(f, theta)` without quotes, or a name that is not in the model, stops and says what to write.
+- `?nn_mlp` and `?nn_monotone` open the page of the distributions, which has their formulas. The note on `ordered_logistic(scale = )` says what
+  `variational()` takes in its place.
+- New `wald_interval()` for the engines: the interval of an estimate with its standard error that stays in the range of the parameter.
 - **`summary()` of a fit is one table in all four engines.** It is a data frame whose first five columns are `par`, `estimate`, `sd`,
   `lower`, `upper`; the columns of the engine follow. `rbind(summary(f1)[1:5], summary(f2)[1:5])` puts two fits next to each other.
   `fit_table()` makes such a table for the author of an engine, and its `print()` shows the header lines above it.

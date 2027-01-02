@@ -264,14 +264,20 @@ graph_without <- function(f, v, wrap) {
 }
 
 #' @rdname fit_values
-#' @param v Name of a variable.
+#' @param v Name of a latent variable, in quotes: `"theta"`.
 #' @details `fit_scores()` gives a data frame with `mean` and `sd` of every element of `v`, when the engine kept them without
 #'   draws of `v`, and `NULL` otherwise. For another `method` of `predict()` it has `estimate` and `se`.
 #' @export
 fit_scores <- function(f, v, method = "mean") UseMethod("fit_scores")
 
 #' @exportS3Method
-fit_scores.jaba_graph_fit <- function(f, v, method = "mean") NextMethod()
+fit_scores.jaba_graph_fit <- function(f, v, method = "mean") {
+  if (missing(v) || !is.character(v) || length(v) != 1L || !v %in% names(graph_of(f)$nodes)) {
+    stop("fit_scores(): `v` is the name of a latent variable in quotes, such as \"theta\". predict(f, type = \"theta\") gives the scores ",
+      "of every kind of fit.", call. = FALSE)
+  }
+  NextMethod()
+}
 
 #' @exportS3Method
 fit_scores.default <- function(f, v, method = "mean") NULL

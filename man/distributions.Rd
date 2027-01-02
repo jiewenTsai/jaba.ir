@@ -1,5 +1,7 @@
 \name{distributions}
 \alias{distributions}
+\alias{nn_mlp}
+\alias{nn_monotone}
 \title{Distributions and modifiers of the model language}
 \description{
 Every distribution and modifier that \code{\link{jaba_model}()} reads: the arguments in their order, with their names, what
@@ -70,7 +72,8 @@ Notes.
 \item \code{var}, \code{no} for data: \code{half_normal()} stopped with a message about a \code{mixture()} component, the
   others with \dQuote{no smooth log density}. \code{err}: \code{exponential()} and \code{inv_gamma()} as data stopped with
   \code{no such index at level 1}; \code{flat()} with a Python error.
-\item \code{var} with \code{ordered_logistic(scale = )}: no. With \code{partial_credit(disc = )}: yes, in all four.
+\item \code{var} with \code{ordered_logistic(scale = )}: no, and \code{ordered_probit()} neither. Write
+  \code{ordered_logistic(eta / s, cutpoints / s)}, which is the same model (seen with one scale for all rows). With \code{partial_credit(disc = )}: yes, in all four.
 \item \code{categorical(logit = al)} with a vector parameter \code{al} ran in all four. \code{categorical(logit = c(0, q))}:
   ecm yes, gibbs yes, var err, nuts no (\code{c()} has no counterpart in Stan).
 \item \code{double_exponential()} and \code{asymmetric_laplace()} as data in \code{ecm()}: a warning that the likelihood has
@@ -142,6 +145,20 @@ Notes.
 \item What a fit does with a variable can also be said outside the model: \code{\link{integrate_out}()},
   \code{\link{profile_out}()}, \code{\link{condition_out}()}.
 }
+}
+\section{Functions for a curve}{
+These two are functions, not distributions: they stand inside an expression such as \code{logit =}.
+\itemize{
+\item \code{nn_mlp(x, w1, b1, w2, b2 = 0)} is \code{sum(w2 * tanh(w1 * x + b1)) + b2}, a small network with one hidden layer.
+\item \code{nn_monotone(x, w1, b1, w2, b2 = 0)} is the same with \code{softplus(w1)} and \code{softplus(w2)} as weights, so it
+  never falls in \code{x}.
+}
+\code{w1}, \code{b1} and \code{w2} are vectors of one length, the number of hidden units; for one curve per item write
+\code{w1[item, ]}:
+
+\code{y ~ bernoulli(logit = nn_monotone(theta[person], w1[item, ], b1[item, ], w2[item, ], b2[item]))}
+
+\code{predict_curve()} of jaba.torch gives the curves with intervals.
 }
 \section{The models behind the table}{
 As data: \code{y ~ word(...) |> manifest()} with one or two unknown arguments that have \code{normal()},
