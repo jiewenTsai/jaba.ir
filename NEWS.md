@@ -1,5 +1,8 @@
 # jaba.graph (development version)
 
+- **`summary()` of a fit is one table in all four engines.** It is a data frame whose first five columns are `par`, `estimate`, `sd`,
+  `lower`, `upper`; the columns of the engine follow. `rbind(summary(f1)[1:5], summary(f2)[1:5])` puts two fits next to each other.
+  `fit_table()` makes such a table for the author of an engine, and its `print()` shows the header lines above it.
 - **`observed = TRUE` is no longer part of the language.** Data are marked with `|> manifest()` only: `y ~ bernoulli(logit = eta) |> manifest()`.
   The old argument stops with the statement rewritten. `observed = FALSE` stops too: a statement without `|> manifest()` is not data.
 - `variational()` takes any smooth model. The predictor may be any smooth expression of the latent variables (`theta^2`, `theta1 * theta2`,
