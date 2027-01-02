@@ -47,7 +47,7 @@
 #' * `x ~ dist(..., dim = n)`: a stochastic parameter.
 #' * `y ~ dist(...) |> manifest()`: an observed random variable (in strict
 #'   mode `|> manifest()` is required for variables in `data`).
-#' * `x ~ dist(...) |> quadrature(n_points =)`, `|> grid(nodes =)`, `|> laplace()`,
+#' * `x ~ dist(...) |> quadrature(n_points =)`, `|> grid()`, `|> laplace()`,
 #'   `|> enumerate()`, `|> vi()`, or `|> latent()`: a latent variable, either
 #'   with an explicit marginalization strategy or deferred via `latent()` and
 #'   assigned through [dsl_set_inference()] or `dsl_translate(..., inference = )`.
@@ -245,7 +245,7 @@ dsl_rename_funs <- function(e, in_red = FALSE, strict = TRUE) {
 # Integration and inference strategies: pipe function -> latent name in the IR / engine and the arguments it accepts
 dsl_methods <- list(
   quadrature = list(latent = "quadrature", args = "n_points"),
-  grid = list(latent = "grid", args = "nodes"),
+  grid = list(latent = "grid", args = character()),
   laplace = list(latent = "laplace", args = character()),
   enumerate = list(latent = "sum", args = character()),
   variational = list(latent = "laplace", args = c("method", "q", "S")),
@@ -458,6 +458,19 @@ dsl_parse_lhs_vars <- function(lhs) {
   }
   stop("jaba_model: the left side must be a plain name (or `c(y1, y2)` for joint mixture/loglik), not ",
     deparse1(lhs), call. = FALSE)
+}
+
+# A covariance matrix for each group is not built as an array: the same model has the variables one after the other, as regressions
+dsl_group_matrices <- c(
+  "For a covariance matrix per group, write the variables one after the other, with numbers for each group:",
+  "  s1 ~ half_normal(2, dim = G); s2 ~ half_normal(2, dim = G); b21 ~ normal(0, 1, dim = G)",
+  "  f1 ~ normal(0, s1[grp], dim = N) |> latent()",
+  "  f2 ~ normal(b21[grp] * f1, s2[grp], dim = N) |> latent()",
+  "  cov21 <- b21 * s1^2          # after the fit: confint(f, \"cov21\")",
+  "The likelihood is the same; the prior is not an inverse Wishart. Three factors: COMING_FROM.md, 'Two groups'.")
+dsl_stop_matrices <- function(s) {
+  graph_stop(sprintf(if (s$dist == "lkj_corr") "%s() gives one matrix, so `%s` takes `dim = K` only." else "%s() gives one matrix, so `%s` cannot have `dim =`.",
+    s$dist, s$name), more = dsl_group_matrices)
 }
 
 # What an unknown distribution may have been meant to be: a name that is spelled nearly the same, or begins as the R or BUGS name does
@@ -1375,6 +1388,11 @@ dsl_vec_expr <- function(e, ctx, n, i, label, target_axis = NULL) {
   list(expr = dsl_vec_elementwise(res$expr, label), K = K[1])
 }
 
+dsl_stop_mat <- function(e) {
+  stop(sprintf("jaba_model: write the matrix `%s` as one variable: a name such as Phi, a slice such as Phi[, , g], or an expression of data only",
+    deparse1(e)), call. = FALSE)
+}
+
 # Matrix argument -> list(expr, K): the name of a K × K matrix, a 3D slice M[, , g], or an expression of data only
 dsl_mat_arg <- function(e, ctx, label, n = 1L, i = NULL) {
   if (is.call(e) && identical(e[[1]], as.name("[")) && is.name(e[[2]])) {
@@ -1402,10 +1420,10 @@ dsl_mat_arg <- function(e, ctx, label, n = 1L, i = NULL) {
   }
   if (is.call(e)) {
     cn <- dsl_constant(e, ctx, label)
-    if (is.null(cn)) stop(sprintf("jaba_model: write the matrix `%s` as a name, a 3D slice M[, , g], or an expression of data only", label), call. = FALSE)
+    if (is.null(cn)) dsl_stop_mat(e)
     e <- cn
   }
-  if (!is.name(e)) stop(sprintf("jaba_model: write the matrix `%s` as a name or an expression of data only", label), call. = FALSE)
+  if (!is.name(e)) dsl_stop_mat(e)
   v <- as.character(e)
   d <- dsl_dims_of(v, ctx$dims)
   if (length(d) != 2L || d[1] != d[2]) stop(sprintf("jaba_model: `%s` must be a square matrix", v), call. = FALSE)
@@ -1785,15 +1803,20 @@ dsl_dist_stmt <- function(s, ctx, iv) {
     return(c(extra_stmts, list(if (n == 1L) stmt else dsl_loop(stmt, i, n))))
   }
   if (out_type == "matrix") {
-    if (!is.null(s$dim) || s$kind == "obs") stop(sprintf("jaba_model: %s() gives one matrix; it takes no dim", s$dist), call. = FALSE)
+    if (s$kind == "obs") stop(sprintf("jaba_model: %s() is a prior; `%s` is in `data`", s$dist, s$name), call. = FALSE)
+    if (!is.null(s$dim)) dsl_stop_matrices(s)
     da <- dsl_dist_args(s, ctx, 1L, i)
     rng <- call(":", 1L, da$K)
     ctx$dims[[s$name]] <- c(da$K, da$K)
     return(list(call("~", call("[", x, rng, rng), spec$ir(da$args))))
   }
   # series: the first time point, then for (t in 2:T) given the previous one
-  if (s$kind == "obs" || length(dim) != 1L) {
-    stop(sprintf("jaba_model: %s() needs dim = the length of the series", s$dist), call. = FALSE)
+  if (length(dim) != 1L) stop(sprintf("jaba_model: %s() needs dim = the length of the series", s$dist), call. = FALSE)
+  # Without the rows that are missing, t and t - 1 would no longer be neighbours
+  if (s$kind == "obs" && anyNA(ctx$orig_data[[s$name]])) {
+    stop(sprintf(paste0("jaba_model: `%s` has missing values, and %s() needs every time point. Write the series as a parameter and the ",
+      "data around it, with t = 1:%d in `data`:\n  e ~ %s, dim = %d)\n  %s ~ normal(e[t], sigma) |> manifest()"), s$name, s$dist, dim,
+      sub("\\)$", "", deparse1(as.call(c(as.name(s$dist), unname(s$args))))), dim, s$name), call. = FALSE)
   }
   da <- dsl_dist_args(s, ctx, 1L, i)
   t <- iv$t
@@ -2270,6 +2293,7 @@ dsl_cov_stmts <- function(s, da, n, i, ctx) {
 # lkj_corr(eta, dim = K): builds the lower triangular Cholesky factor L from canonical partial correlations (CPC), and
 # R = L L'
 dsl_lkj <- function(s, ctx, dim) {
+  if (s$kind != "obs" && length(dim) > 1L) dsl_stop_matrices(s)
   if (s$kind == "obs") stop(sprintf("jaba_model: lkj_corr() is for a parameter; `%s` is in `data`", s$name), call. = FALSE)
   if (length(dim) != 1L || dim < 2L) stop(sprintf("jaba_model: lkj_corr() needs dim = K (K >= 2) for `%s`", s$name), call. = FALSE)
   K <- as.integer(dim)

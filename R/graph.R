@@ -50,6 +50,8 @@ jaba_graph <- function(model, data, coords = NULL) {
     cache = new.env(parent = emptyenv())), class = "jaba_graph")
   graph_size(g)
   graph_check_lengths(g)
+  # The rules of the language are in the translation. A copy is translated, so that a warning comes once, from fit()
+  suppressWarnings(graph_translated(graph_fresh(g)))
   g
 }
 

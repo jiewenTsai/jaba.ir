@@ -73,9 +73,6 @@ spec_parse_wrappers <- function(nd, dm, data) {
     }
   }
   fix_vals <- if (!is.null(nd$fix)) {
-    if (isTRUE(nd$as_data)) {
-      stop(sprintf("graph_gllvam_spec: fix(..., as_data = TRUE) on `%s` is not supported by GLLVAM spec export", nd$name), call. = FALSE)
-    }
     raw_fix <- eval(nd$fix, envir = data)
     n_el <- prod(dm)
     if (length(raw_fix) == 1L) raw_fix <- rep(raw_fix, n_el)
@@ -88,17 +85,17 @@ spec_parse_wrappers <- function(nd, dm, data) {
   list(ordered_axis = ordered_axis, fix_vals = fix_vals)
 }
 
-# The words of the language for which jaba.torch has a density (PRIOR_REGISTRY of pyjaba); normal_above_0 is normal()
-# with a lower bound of 0. A registered distribution (register_distribution()) is not in this list: it is sent under
+# The words of the language for which jaba.torch has a density (PRIOR_REGISTRY of pyjaba), and normal() with bounds.
+# A registered distribution (register_distribution()) is not in this list: it is sent under
 # its own name, and Python says whether it has the density (@register_prior)
-spec_torch_priors <- c("normal", "normal_above_0", "lognormal", "half_normal", "student_t", "gamma", "inv_gamma", "pc_sd",
+spec_torch_priors <- c("normal", names(bounded_normal), "lognormal", "half_normal", "student_t", "gamma", "inv_gamma", "pc_sd",
   "pc_prec", "exponential", "beta", "uniform", "dirichlet", "lkj_corr", "random_walk", "ar1", "weibull", "logistic", "multi_normal",
   "flat", "half_flat", "inv_wishart")
 
 # Writes the arguments of a prior in the order of the language (args of the word, or as registered). The arguments on
 # the node are complete: dsl_match() has checked them and filled in the defaults
 spec_canonical_prior_args <- function(dist, args, inline_fn) {
-  word <- sub("_above_0$", "", dist)
+  word <- if (dist %in% names(bounded_normal)) "normal" else dist
   if (!dist %in% c(spec_torch_priors, sub("^d_", "", ls(registered)))) {
     graph_stop(sprintf("jaba.torch does not have %s() as the prior of a parameter.", dist), more = "Fit the model with another method: ecm(), gibbs() or nuts().")
   }
@@ -110,11 +107,8 @@ spec_canonical_prior_args <- function(dist, args, inline_fn) {
       if (w$discrete) "takes whole numbers" else sprintf("lies between %s and %s", w$support[1L], w$support[2L])),
       more = c("It has one for all numbers, for positive numbers and for numbers between 0 and 1.", "Fit the model with another method: ecm() or gibbs()."))
   }
-  if (dist == "multi_normal" && !is.null(args$prec)) {
-    stop("jaba.torch does not take `prec =` in the prior of a parameter; use `cov =`, or `sd =` with `corr =`.", call. = FALSE)
-  }
-  # multi_normal(): mu, then cov, or sd and corr
-  order <- intersect(dsl_dist_table()[[word]]$args, names(args))
+  # The transform "interval" reads the two ends first. multi_normal(): mu, then cov, or sd and corr
+  order <- intersect(c(if (dist == "normal_between") c("lower", "upper"), dsl_dist_table()[[word]]$args), names(args))
   lapply(unname(args[order]), \(e) spec_ast_to_json(inline_fn(e)))
 }
 
@@ -199,6 +193,11 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
     ov_plate <- find_first_l1_plate(eta_inlined, n_ov)
     if (is.null(ov_plate) && !is.null(primary_plate) && length(g$data[[primary_plate]]) == n_ov) {
       ov_plate <- primary_plate
+    }
+    if (is.null(ov_plate) && length(all_l1) > 0L && n_ov != (dims[[all_l1[1L]]] %||% 1L)[1L]) {
+      graph_stop(sprintf("jaba.torch needs every response to belong to a unit of `%s`, and `%s` does not.", all_l1[1L], ov), more = c(
+        "Groups of persons: one latent variable for all persons, with parameters read by the group: theta ~ normal(mu[grp], sd[grp], dim = N).",
+        "Or fit the model with gibbs() or nuts()."))
     }
     # Which data columns appear in this outcome with length n_ov?
     ov_vars <- unique(c(nd$vars, all.vars(eta_inlined), unlist(lapply(extra_inlined, all.vars))))
@@ -312,17 +311,9 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
   l1_cont_specs <- lapply(l1_c_vars, function(lv) {
     nd <- nodes[[lv]]
     dm <- as.integer(dims[[lv]] %||% 1L)
-    if (!is.null(spec_parse_wrappers(nd, dm, g$data)$fix_vals)) {
-      stop(sprintf("graph_gllvam_spec: fix() on integrated Layer 1 latent `%s` is not supported by GLLVAM spec export", lv),
-           call. = FALSE)
-    }
     ncol_k <- if (length(dm) >= 2L) dm[2L] else 1L
     mu_raw <- nd$args[["mu"]]
     if (identical(nd$dist, "multi_normal")) {
-      if (!is.null(nd$args[["prec"]])) {
-        stop(sprintf("graph_gllvam_spec: multi_normal(prec = ...) on Layer 1 latent `%s` is not supported by GLLVAM spec export (use `cov =` or `sd =` + `corr =`)", lv),
-             call. = FALSE)
-      }
       list(
         var = lv,
         dist = "multi_normal",
@@ -353,10 +344,6 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
   l1_disc_specs <- lapply(l1_d_vars, function(dv) {
     nd <- nodes[[dv]]
     dm <- as.integer(dims[[dv]] %||% 1L)
-    if (!is.null(spec_parse_wrappers(nd, dm, g$data)$fix_vals)) {
-      stop(sprintf("graph_gllvam_spec: fix() on integrated Layer 1 discrete latent `%s` is not supported by GLLVAM spec export", dv),
-           call. = FALSE)
-    }
     ncol_k <- if (length(dm) >= 2L) dm[2L] else 1L
     has_logit <- !is.null(nd$args[["logit"]])
     prob_raw <- nd$args[["logit"]] %||% nd$args[["p"]] %||%
@@ -382,8 +369,7 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
   integrated <- graph_with(g, "integrate_out")
   prior_block_spec <- function(v, layer_tag) {
     nd <- nodes[[v]]
-    dist <- nd$dist %||% "normal"
-    if (gllvam_above_0(nd)) dist <- "normal_above_0"
+    dist <- gllvam_bounded(nd, g$data) %||% nd$dist %||% "normal"
     bij <- gllvam_bijector_of(dist)
     dm <- as.integer(dims[[v]] %||% 1L)
     nat_dim <- as.integer(prod(dm))
@@ -402,7 +388,7 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
       unc_dim = unc_dim,
       ordered_axis = wrap$ordered_axis,
       fix_vals = if (!is.null(wrap$fix_vals)) I(wrap$fix_vals) else NULL,
-      arg_asts = spec_canonical_prior_args(dist, nd$args, inline_fn),
+      arg_asts = spec_canonical_prior_args(dist, c(nd$args, list(lower = nd$lower, upper = nd$upper)), inline_fn),
       start = if (is.null(wrap$fix_vals) && is.null(wrap$ordered_axis)) lapply(from_data[[v]], I)
     )
   }

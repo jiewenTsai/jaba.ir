@@ -9,14 +9,12 @@
 \usage{
 quadrature(n_points = NULL)
 
-grid(n_points = NULL, nodes = NULL)
+grid(n_points = NULL)
 
 laplace()
 }
 \arguments{
-\item{n_points}{Number of nodes of each person.}
-
-\item{nodes}{Positions of the nodes, the same for all persons.}
+\item{n_points}{Number of nodes of each person, or of all persons for \code{grid()}.}
 }
 \value{
 An object of class \code{jaba_integral}.

@@ -101,7 +101,11 @@ test_that("the integration methods reach the model", {
   expect_identical(fit(g, ecm(integral = list(theta = laplace())))$inference$theta$name, "laplace")
   expect_error(fit(g, ecm(integral = list(b = laplace()))), "`integral` names `b`, which is not integrated out", fixed = TRUE)
   expect_error(quadrature(2.5), "one whole number", fixed = TRUE)
-  expect_error(grid(5, nodes = 1:3), "not both", fixed = TRUE)
+  # In the model grid() has no number, because no engine reads it there
+  expect_error(jaba_graph(jaba_model({
+    theta ~ normal(0, 1, dim = N) |> grid(n_points = 3)
+    y ~ bernoulli(logit = theta[person]) |> manifest()
+  }), gdata()), "grid() takes no arguments", fixed = TRUE)
   expect_identical(format(quadrature(41)), "quadrature(41)")
   expect_identical(format(laplace()), "laplace()")
 })
@@ -120,7 +124,7 @@ test_that("a method without a number of nodes leaves it to the engine", {
   expect_identical(unname(jaba.graph:::graph_mark(quadrature())), list("quadrature"))
   expect_identical(unname(jaba.graph:::graph_mark(grid())), list("grid"))
   expect_identical(jaba.graph:::graph_mark(quadrature(21)), list("quadrature", n_points = 21L))
-  expect_identical(jaba.graph:::graph_mark(grid(3)), list("grid", nodes = c(-7, 0, 7)))
+  expect_identical(unname(jaba.graph:::graph_mark(grid(3))), list("grid"))
 })
 
 test_that("a model without latent variables is fitted by the line that the message prints", {

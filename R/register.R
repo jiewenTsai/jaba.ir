@@ -3,7 +3,7 @@
 # The name is the one in the IR, d_<name>. The language, ir_logjoint(), simulate() and the engines all read it with
 # ir_dist()
 registered <- new.env(parent = emptyenv())
-kept_names <- "normal_above_0" # what the export to jaba.torch calls normal(lower = 0)
+kept_names <- names(bounded_normal) # what the export to jaba.torch calls a normal() with bounds (R/graph_gllvam.R)
 
 #' Add a distribution to the model language
 #'

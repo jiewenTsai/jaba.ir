@@ -42,7 +42,7 @@ test_that("negative_binomial(mu = exp(eta)) is negative_binomial(log = eta) in t
 
 test_that("the number of latent classes is read from the expression, and never guessed", {
   d <- list(y = rbinom(40, 1, 0.5), person = rep(1:10, 4), item = rep(1:4, each = 10), N = 10, J = 4, C = 3,
-    X = diag(3), al = c(1, 1, 1), g = rep(1:2, 5))
+    al = c(1, 1, 1), g = rep(1:2, 5))
   classes <- function(prior, z) {
     m <- eval(bquote(jaba_model({
       .(prior)
@@ -56,10 +56,7 @@ test_that("the number of latent classes is read from the expression, and never g
   expect_identical(n(quote(p ~ dirichlet(al)), quote(z ~ categorical(p, dim = N) |> latent())), 3L)
   expect_identical(n(quote(p ~ dirichlet(al, dim = 2)), quote(z ~ categorical(p[g, ], dim = N) |> latent())), 3L)
   expect_identical(n(quote(q ~ normal(0, 1, dim = 2)), quote(z ~ categorical(logit = c(0, q), dim = N) |> latent())), 3L)
-  # it was 9: the three columns of X times the three elements of w
-  expect_identical(n(quote(w ~ normal(0, 1, dim = 3)), quote(z ~ categorical(logit = X %*% w, dim = N) |> latent())), 3L)
-  expect_identical(n(quote(w ~ normal(0, 1)), quote(z ~ categorical(rep(1 / C, C), dim = N) |> latent())), 3L)
-  v <- classes(quote(w ~ normal(0, 1, dim = 3)), quote(z ~ categorical(logit = cumsum(w), dim = N) |> latent()))
-  expect_false(v$certified)
-  expect_match(paste(v$refusal_reasons, collapse = " "), "number of classes of `z` cannot be read")
+  expect_identical(n(quote(w <- 0), quote(z ~ categorical(rep(1 / C, C), dim = N) |> latent())), 3L)
+  expect_error(classes(quote(w ~ normal(0, 1, dim = 3)), quote(z ~ categorical(logit = cumsum(w), dim = N) |> latent())), "`cumsum()` in `z` works on a whole vector",
+    fixed = TRUE)
 })

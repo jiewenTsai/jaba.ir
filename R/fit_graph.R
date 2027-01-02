@@ -257,6 +257,7 @@ graph_check_maximised <- function(g, method, name) {
         sprintf("fit(%s, gibbs())", graph_code(Filter(\(a) !a$do %in% c("integrate_out", "profile_out"), g$actions))),
         sprintf("Or leave out the rows without `%s`.", gaps[1L]))
     }
+    if (nrow(open) == 1L && length(removed) == 0L) graph_ask_latent(g, open, sprintf("fit(%s, %s)", with_int(open$node), self))
     what <- paste(sprintf("`%s`%s", open$node, ifelse(nzchar(open$index), sprintf(" (index %s)", open$index), "")), collapse = " and ")
     caps_m <- method_caps(method)
     can_max <- "profile_out" %in% caps_m$supports_actions && !any(vapply(open$node, \(v) length(setdiff(graph_scale_of(g, v), removed)) > 0L, NA)) &&
@@ -284,6 +285,20 @@ graph_check_maximised <- function(g, method, name) {
     graph_check_left_out(g, method, name, removed)
     graph_check_origin(g, method, name)
   }
+}
+
+# The only variable without a decision has an unknown sd: a random effect, or items with a hyperprior. One word in the model says which
+graph_ask_latent <- function(g, open, run) {
+  v <- open$node
+  x <- g$nodes[[v]]
+  sds <- graph_scale_of(g, v)
+  # latent() does not go with fix(), tie(), ordered() or a bound, and ecm() integrates normal variables only
+  plain <- identical(x$rhs[[1L]], as.name(x$dist)) && is.null(x$lower) && is.null(x$upper) && (x$dist == "normal" || !is.null(x$args$cov))
+  if (length(sds) == 0L || !nzchar(open$index) || !plain) return(invisible())
+  line <- deparse1(as.list(g$model$expr)[-1L][[match(v, names(g$nodes))]])
+  graph_stop(sprintf("`%s` has one value for each `%s`, and its %s `%s` is estimated too. Say in the model that it is a random effect:", v,
+    gsub(", ", "` and `", open$index, fixed = TRUE), if (x$dist == "normal") "sd" else "covariance matrix", deparse1(x$args[[if (x$dist == "normal") "sigma" else "cov"]])),
+    more = c(sprintf("  %s |> latent()", line), sprintf("With this mark no engine needs integrate_out(%s).", v), paste("Or for this fit only:", run)))
 }
 
 # mixture() has another name in the IR; use the line that the user wrote
@@ -445,7 +460,7 @@ graph_crossed <- function(g) {
 
 # Write the integration method as a marker of the model
 graph_mark <- function(x) {
-  Filter(Negate(is.null), switch(x$name, quadrature = list("quadrature", n_points = x$n_points), grid = list("grid", nodes = x$nodes %||% if (!is.null(x$n_points)) seq(-7, 7, length.out = x$n_points)), list(x$name)))
+  Filter(Negate(is.null), list(x$name, n_points = if (x$name == "quadrature") x$n_points))
 }
 
 # integral = : one method goes to the only continuous variable, a list goes by name
@@ -471,8 +486,7 @@ graph_integral <- function(integral, vars) {
 #' `quadrature()` places the nodes around the posterior of each person. `grid()` uses the same nodes for all persons: more
 #' nodes are needed, but it also works for a posterior with two peaks or a likelihood with a kink. `laplace()` uses the mode
 #' and the curvature there.
-#' @param n_points Number of nodes of each person.
-#' @param nodes Positions of the nodes, the same for all persons.
+#' @param n_points Number of nodes of each person, or of all persons for `grid()`.
 #' @return An object of class `jaba_integral`.
 #' @name integrals
 NULL
@@ -483,11 +497,7 @@ quadrature <- function(n_points = NULL) graph_integral_of("quadrature", n_points
 
 #' @rdname integrals
 #' @export
-grid <- function(n_points = NULL, nodes = NULL) {
-  if (!is.null(n_points) && !is.null(nodes)) stop("grid(): give `n_points` or `nodes`, not both", call. = FALSE)
-  if (!is.null(nodes) && (!is.numeric(nodes) || length(nodes) < 2L || anyNA(nodes))) stop("grid(): `nodes` must be at least two numbers", call. = FALSE)
-  graph_integral_of("grid", n_points = graph_count(n_points), nodes = nodes)
-}
+grid <- function(n_points = NULL) graph_integral_of("grid", n_points = graph_count(n_points))
 
 #' @rdname integrals
 #' @export

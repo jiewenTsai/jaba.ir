@@ -315,9 +315,9 @@ dsl_held_entry <- function(name, h, unknown) {
   n_fixed <- sum(!is.na(h$values))
   what <- if (n == 1L) sprintf("the value of `%s`", name) else sprintf("%d of the %d elements of `%s`", n_fixed, n, name)
   par <- paste0("`", unknown, "`", collapse = ", ")
+  # With numbers only in the prior, as_data changes the log posterior by a constant: nothing to say
   note <- if (length(unknown) == 0L) {
-    sprintf("fix() holds %s. Its prior has no unknown parameters: the fixed values %s, which changes the log posterior by a constant only",
-      what, if (h$as_data) "are in the joint density (as_data = TRUE)" else "are not in the joint density")
+    NULL
   } else if (h$as_data) {
     sprintf("fix(as_data = TRUE) holds %s, and the fixed values count as data for %s", what, par)
   } else {

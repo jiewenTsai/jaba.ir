@@ -134,7 +134,8 @@ Its field \code{held} has one entry for every variable with elements held by \co
   \code{tie()}. Not there when everything is fixed.}
 \item{\code{data_var}}{the observed variable in \code{code} that holds the values that count (\code{<name>_fixed}). Only with
   \code{as_data = TRUE}.}
-\item{\code{note}}{one line that says what was done, for an engine to print.}
+\item{\code{note}}{one line that says what was done, for an engine to print. Only when the choice changes the estimates: when
+  \code{unknown} is not empty.}
 }
 In \code{code} the fixed elements are constants, \code{u[u_fix_a1[i]] <- u_fix_val[i]}, and only the free elements have a
 \code{~} row. \code{ir_compile()} lists the positions of the constants in \code{ir$held}. The fields \code{fix} and \code{map}

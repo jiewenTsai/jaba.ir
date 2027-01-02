@@ -1,5 +1,6 @@
 \name{distributions}
 \alias{distributions}
+\alias{latent}
 \title{Distributions and modifiers of the model language}
 \description{
 Every distribution and modifier that \code{\link{jaba_model}()} reads: the arguments in their order, with their names, what
@@ -18,7 +19,6 @@ parameter}:
 \itemize{
 \item \code{yes}: the fit ran and gave estimates. It was not checked that the estimates are right.
 \item \code{no}: the engine stopped and said that it does not take the word.
-\item \code{err}: the engine stopped with an error that does not name the word. See the notes under the table.
 \item \code{-}: the word has no such use. \code{?}: not checked.
 }
 A \code{no} is the answer for the small model that was tried. The models are listed at the end.
@@ -39,16 +39,16 @@ right side marks a word for data only (an unknown class is the exception, see th
 \code{double_exponential(mu, sigma)} \tab Laplace: density \code{exp(-abs(x - mu) / sigma) / (2 * sigma)} \tab yes / yes \tab yes / yes \tab no / no \tab yes / yes \cr
 \code{asymmetric_laplace(mu, sigma, p)} \tab \code{mu} is the \code{p} quantile (quantile regression) \tab yes / yes \tab yes / yes \tab no / no \tab yes / yes \cr
 \code{shash(mu, sigma, skew = 0, tail = 1)} \tab sinh-arcsinh: location, scale, skewness (0 symmetric), tails (1 normal, below 1 heavy) \tab yes / yes \tab yes / yes \tab yes / no \tab yes / yes \cr
-\code{exponential(lam)} \tab rate; \code{x > 0} \tab yes / yes \tab yes / yes \tab err / yes \tab yes / yes \cr
+\code{exponential(lam)} \tab rate; \code{x > 0} \tab yes / yes \tab yes / yes \tab yes / yes \tab yes / yes \cr
 \code{gamma(alpha, beta)} \tab shape and rate; \code{x > 0} \tab yes / yes \tab yes / yes \tab yes / yes \tab yes / yes \cr
-\code{inv_gamma(alpha, beta)} \tab shape and scale, as in Stan; \code{x > 0} \tab yes / yes \tab yes / yes \tab err / yes \tab yes / yes \cr
+\code{inv_gamma(alpha, beta)} \tab shape and scale, as in Stan; \code{x > 0} \tab yes / yes \tab yes / yes \tab yes / yes \tab yes / yes \cr
 \code{weibull(shape, scale)} \tab as in R; \code{x > 0} \tab yes / yes \tab yes / yes \tab yes / yes \tab yes / yes \cr
 \code{pc_sd(u, alpha = 0.01)} \tab a prior for a standard deviation: exponential with \code{P(x > u) = alpha} \tab yes / yes \tab yes / yes \tab no / yes \tab yes / yes \cr
 \code{pc_prec(u, alpha = 0.01)} \tab the same prior, written for the precision \code{1 / sd^2} \tab yes / yes \tab yes / yes \tab no / yes \tab yes / yes \cr
 \code{beta(alpha, beta)} \tab two shapes; \code{0 < x < 1} \tab yes / yes \tab yes / yes \tab yes / yes \tab yes / yes \cr
 \code{beta_proportion(mu, phi)} \tab mean and precision: \code{beta(mu * phi, (1 - mu) * phi)} \tab yes / yes \tab yes / yes \tab yes / no \tab yes / yes \cr
 \code{uniform(lower, upper)} \tab the two ends. As data, with an unknown end \tab no / yes \tab yes / yes \tab no / yes \tab yes / yes \cr
-\code{flat()} \tab no arguments; density 1 on all numbers. A prior only \tab - / yes \tab - / yes \tab - / err \tab - / yes \cr
+\code{flat()} \tab no arguments; density 1 on all numbers. A prior only \tab - / yes \tab - / yes \tab - / yes \tab - / yes \cr
 \code{half_flat()} \tab no arguments; density 1 above 0. A prior only \tab - / yes \tab - / yes \tab - / yes \tab - / yes \cr
 \code{bernoulli(p | logit = | probit =)} \tab 0 or 1. \code{p} is the probability; \code{logit =} and \code{probit =} take the linear predictor \tab yes / - \tab yes / - \tab yes / - \tab yes / - \cr
 \code{binomial(n, p | logit = | probit =)} \tab successes in \code{n} trials (seen with \code{p} and with \code{logit =}) \tab yes / - \tab yes / - \tab yes / - \tab yes / - \cr
@@ -67,12 +67,11 @@ Notes.
 \item A discrete word as an unknown: \code{bernoulli()} and \code{categorical()} are the class of a unit, with
   \code{|> latent()} or \code{|> enumerate()}; that ran in all four engines. \code{v ~ poisson(3)} as an unknown stopped in all
   four (an unknown count has no upper limit). The other discrete words as unknowns were not checked.
-\item \code{var}, \code{no} for data: \code{half_normal()} stopped with a message about a \code{mixture()} component, the
-  others with \dQuote{no smooth log density}. \code{err}: \code{exponential()} and \code{inv_gamma()} as data stopped with
-  \code{no such index at level 1}; \code{flat()} with a Python error.
+\item \code{var}, \code{no} for data: it stops with \dQuote{jaba.torch does not have this distribution for data}, and for
+  \code{double_exponential()} and \code{asymmetric_laplace()} with \dQuote{nonsmooth distribution}.
 \item \code{var} with \code{ordered_logistic(scale = )}: no. With \code{partial_credit(disc = )}: yes, in all four.
 \item \code{categorical(logit = al)} with a vector parameter \code{al} ran in all four. \code{categorical(logit = c(0, q))}:
-  ecm yes, gibbs yes, var err, nuts no (\code{c()} has no counterpart in Stan).
+  ecm yes, gibbs yes, var yes, nuts no (the message says to write \code{q ~ normal(0, 2, dim = 3) |> fix(c(0, NA, NA))}).
 \item \code{double_exponential()} and \code{asymmetric_laplace()} as data in \code{ecm()}: a warning that the likelihood has
   kinks and the search can stop at one.
 \item \code{loglik()} gives a warning: the probability written by hand was not checked.
@@ -98,13 +97,18 @@ Notes.
 \itemize{
 \item \code{multi_normal()} takes exactly one of \code{cov =}, \code{prec =}, or \code{sd =} with \code{corr =}. One row of the
   variable is one vector: \code{eta ~ multi_normal(zero, cov = Phi, dim = N)} is N rows, read as \code{eta[person, k]}.
-\item \code{inv_wishart(nu, Sigma, dim = G)} stops in \code{ecm()}, \code{gibbs()} and \code{variational()}:
-  \dQuote{inv_wishart() gives one matrix; it takes no dim}. For a matrix per group write one Cholesky factor per group.
-\item \code{ar1()} and \code{random_walk()} as data (with \code{|> manifest()}) stopped in the language, for all engines, also
-  with \code{dim =}. \code{|> fix()} is not available for \code{ar1()}, \code{random_walk()} and \code{markov()}.
+\item \code{inv_wishart()}, \code{wishart()} and \code{lkj_corr()} give one matrix: \code{\link{jaba_graph}()} stops at a group
+  dimension. For a covariance matrix per group write the variables one after the other, with numbers for each group. This runs in
+  all four engines; the likelihood is the same, the prior is not an inverse Wishart:
+  \preformatted{s1 ~ half_normal(2, dim = G); s2 ~ half_normal(2, dim = G); b21 ~ normal(0, 1, dim = G)
+f1 ~ normal(0, s1[grp], dim = N) |> latent()
+f2 ~ normal(b21[grp] * f1, s2[grp], dim = N) |> latent()
+cov21 <- b21 * s1^2          # after the fit: confint(f, "cov21")}
+\item \code{ar1()} and \code{random_walk()} as data (with \code{|> manifest()}): \code{nuts()} only, and without missing values. In
+  \code{ecm()} the lagged form runs: \code{yn ~ normal(rho * yprev, s) |> manifest()}, with \code{yprev} in the data. \code{|> fix()} is not available for \code{ar1()}, \code{random_walk()} and \code{markov()}.
 \item \code{markov(init, trans, dim = 12)}, one chain, stopped in all four engines.
-\item \code{var}, \code{no} for data with \code{dirichlet()} and \code{multi_normal()}: the message is about a
-  \code{mixture()} component.
+\item \code{var}, \code{no} for data with \code{dirichlet()} and \code{multi_normal()}: it stops with \dQuote{jaba.torch does not have
+  this distribution for data}.
 }
 }
 \section{Modifiers}{
@@ -114,7 +118,7 @@ Notes.
 \code{|> latent()} \tab a latent variable with one value (or row) per unit. \code{ecm()} and \code{variational()} integrate it out; the samplers draw it \tab yes \tab yes \tab yes \tab yes \cr
 \code{|> quadrature(n_points = )} \tab a latent variable, integrated by adaptive Gauss-Hermite quadrature \tab yes \tab yes \tab yes \tab yes \cr
 \code{|> laplace()} \tab a latent variable, integrated by the Laplace approximation \tab yes \tab yes \tab yes \tab yes \cr
-\code{|> grid(nodes = )} \tab a latent variable, integrated on the same nodes for all units \tab no \tab yes \tab yes \tab yes \cr
+\code{|> grid()} \tab no arguments. A latent variable, integrated on the same nodes for all units \tab no \tab yes \tab yes \tab yes \cr
 \code{|> enumerate()} \tab a discrete latent variable, summed over its classes \tab yes \tab yes \tab yes \tab yes \cr
 \code{|> variational(method = , q = , S = )}, \code{|> vi()} \tab a latent variable with a variational distribution \tab no \tab yes \tab yes \tab yes \cr
 \code{|> fix(values)} \tab holds elements at \code{values}; \code{NA} leaves an element free \tab yes \tab yes \tab yes \tab yes \cr
@@ -123,18 +127,19 @@ Notes.
 \code{|> ordered()}, \code{|> ordered(axis = k)} \tab the elements increase, along axis \code{k} of a matrix \tab yes \tab yes \tab yes \tab yes \cr
 \code{|> censor(lower = , upper = )} \tab censored data: one or both limits. Goes with \code{|> manifest()}. Seen with \code{normal()} \tab yes \tab yes \tab yes \tab yes \cr
 \code{lower = }, \code{upper = } inside the word \tab truncation, for \code{normal}, \code{lognormal}, \code{student_t}, \code{exponential}, \code{gamma}, \code{beta}. Seen with \code{normal(0, 5, lower = 0)} \tab yes \tab yes \tab yes \tab yes \cr
-\code{lower = } and \code{upper = } together \tab seen with \code{normal(0, 5, lower = 0, upper = 3)} \tab yes \tab yes \tab no \tab yes \cr
+\code{lower = } and \code{upper = } together \tab seen with \code{normal(0, 5, lower = 0, upper = 3)} \tab yes \tab yes \tab yes \tab yes \cr
 \code{dim = } inside the word \tab the size: a number, \code{c(J, K)} for a matrix, or names of coordinates \tab yes \tab yes \tab yes \tab yes \cr
 }
 Notes.
 \itemize{
-\item The samplers draw a latent variable whatever its integration rule says. \code{|> latent()} on a \code{student_t()}
+\item The samplers draw a latent variable whatever its integration rule says, and \code{predict(f, type = "u")} gives \code{u} after every
+  engine. A random effect, a variable with one value per group and an unknown sd, is marked in the same way:
+  \code{u ~ normal(0, s, dim = G) |> latent()}. \code{|> latent()} on a \code{student_t()}
   variable: ecm no, the others yes.
-\item \code{ecm()} takes a grid through its own argument: \code{ecm(integral = grid(21))}.
-\item \code{variational()} took \code{normal(m, s, lower = 0)} and no other bound that was tried: \code{lower = 1},
-  \code{upper = } alone, and a bound on \code{lognormal}, \code{student_t}, \code{exponential}, \code{gamma} and \code{beta}.
-\item \code{|> ordered()}: yes in all four for item parameters in a model with a latent variable. For a parameter after
-  \code{profile_out()} \code{variational()} stopped.
+\item \code{ecm()} takes a grid through its own argument: write \code{|> latent()} and \code{ecm(integral = grid(21))}.
+\item \code{variational()} takes \code{normal(m, s, lower = 0)}, and \code{normal(m, s, lower = a, upper = b)} with two finite numbers.
+  It stops at every other bound.
+\item \code{|> ordered()}: yes in all four for item parameters in a model with a latent variable.
 \item \code{|> fix(values, as_data = TRUE)} under \code{ecm()}: the model that was tried stopped for another reason.
 \item \code{manifest()} and \code{censor()} do not combine with \code{fix()}, \code{tie()}, \code{ordered()} or an integration
   rule. An integration rule does not combine with \code{fix()}, \code{tie()} or \code{ordered()}. \code{ordered()} with

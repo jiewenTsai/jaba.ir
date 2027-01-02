@@ -31,8 +31,10 @@ start_from_data <- function(ir, integrated = character()) {
     y <- as.numeric(ir$values[[d$target]])[match(rows, ir$def[[d$target]])]
     if (facts$log) y <- log(y)
     args <- ir_dist_args(d)
-    mean_of <- Filter(\(e) start_var(e) %in% free, start_terms(args[[as.character(facts$location)]]))
-    sd_of <- Filter(\(e) start_var(e) %in% positive, list(args[[as.character(facts$scale)]]))
+    # A location or a scale that is not one argument, such as 1 / rate, gives no start
+    arg_of <- \(e) if (is.name(e)) args[[as.character(e)]]
+    mean_of <- Filter(\(e) start_var(e) %in% free, start_terms(arg_of(facts$location)))
+    sd_of <- Filter(\(e) start_var(e) %in% positive, list(arg_of(facts$scale)))
     for (e in c(if (length(mean_of) == 1L) mean_of, sd_of)) {
       v <- start_var(e)
       if (!is.null(out[[v]])) next

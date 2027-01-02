@@ -50,22 +50,30 @@ gllvam_constants <- function(g) {
 # The gate before handing over to jaba.torch: every part of a statement must have a counterpart; stop if it has none,
 # never skip it
 gllvam_check_statements <- function(g, allow_3pl, disc_lats, inline_fn) {
-  refuse <- function(v, what) {
-    graph_stop(sprintf("jaba.torch does not take %s of `%s`.", what, v), more = "Fit the model with another method: ecm(), gibbs() or nuts().")
+  refuse <- function(v, what, write = NULL, other = "another method: ecm(), gibbs() or nuts()") {
+    graph_stop(sprintf("jaba.torch does not take %s of `%s`.", what, v), more = c(write, sprintf("%s the model with %s.", if (is.null(write)) "Fit" else "Or fit", other)))
   }
   inside <- function(e, part) identical(e, part) || is.call(e) && any(vapply(as.list(e)[-1L], \(p) !identical(p, quote(expr = )) && inside(p, part), NA))
-  latents <- names(graph_treated(g))
+  latents <- graph_with(g, c("integrate_out", "condition_out"))
   for (x in g$nodes) {
     if (x$op != "~") next
     takes <- if (x$observed || x$name %in% latents) character() else c("ordered", "fix")
     e <- x$rhs
     while (is.call(e) && is.name(e[[1L]]) && as.character(e[[1L]]) %in% c("fix", "tie", "ordered", "censor")) {
       fn <- as.character(e[[1L]])
-      if (!fn %in% takes && !(fn == "fix" && !x$observed) && !(fn == "censor" && x$observed)) refuse(x$name, sprintf("the %s()", fn))
+      if (fn == "tie") refuse(x$name, "the tie()", "Give elements that are equal one index in `data`: with same = c(1, 1, 2), write dim = 2 and read b[same[item]].", "nuts()")
+      if (!fn %in% takes && !(fn == "censor" && x$observed)) refuse(x$name, sprintf("the %s()", fn))
       e <- e[[2L]]
     }
     bound <- c(if (!is.null(x$lower)) "lower", if (!is.null(x$upper)) "upper")
-    if (length(bound) > 0L && !(length(takes) > 0L && gllvam_above_0(x))) refuse(x$name, sprintf("the `%s =`", bound[1L]))
+    if (length(bound) > 0L && length(takes) == 0L) refuse(x$name, paste("the", paste0("`", bound, " =`", collapse = " and ")))
+    if (length(bound) > 0L && is.null(gllvam_bounded(x, g$data))) {
+      graph_stop(sprintf(paste("jaba.torch takes bounds on the prior of a parameter in two forms: normal(m, s, lower = 0), and normal(m, s, lower = a, upper = b)",
+        "with two finite numbers. `%s` has %s."), x$name, deparse1(e)), more = "Write one of these, or uniform(a, b), or fit the model with ecm(), gibbs() or nuts().")
+    }
+    if (length(bound) == 2L && !is.null(x$ordered)) refuse(x$name, "ordered() with two bounds")
+    if (isTRUE(x$as_data)) refuse(x$name, "the fix(as_data = TRUE)", "With fix(values) the fixed values are constants and not data for the prior.")
+    if (!x$observed && !is.null(x$args$prec)) refuse(x$name, "the `prec =`", "Write cov =, or sd = with corr =.")
     if (!x$observed) next
     lk <- gllvam_extract_outcome_link(x, allow_3pl = allow_3pl, disc_lats = disc_lats, inline_fn = inline_fn)
     if (!isTRUE(lk$ok)) next
@@ -77,8 +85,19 @@ gllvam_check_statements <- function(g, allow_3pl, disc_lats, inline_fn) {
   }
 }
 
-# A parameter with the prior normal(m, s, lower = 0): the only truncation that is supported
-gllvam_above_0 <- function(x) identical(x$dist, "normal") && identical(x$lower, 0) && is.null(x$upper)
+# The engine's names of a normal prior with bounds, and the transform of each
+bounded_normal <- c(normal_above_0 = "log", normal_between = "interval")
+
+# The name for a prior: lower = 0 alone, or two bounds that are one finite number each. NULL for other bounds and without bounds
+gllvam_bounded <- function(x, data) {
+  if (!identical(x$dist, "normal")) return(NULL)
+  value <- \(b) if (is.null(b)) NULL else if (all(all.vars(b) %in% names(data))) as.numeric(eval(b, data, baseenv())) else NA_real_
+  lower <- value(x$lower)
+  upper <- value(x$upper)
+  one <- \(v) length(v) == 1L && is.finite(v)
+  if (one(lower) && one(upper) && lower >= upper) graph_stop(sprintf("`%s`: the lower bound must be below the upper bound.", x$name))
+  if (is.null(upper) && one(lower) && lower == 0) "normal_above_0" else if (one(lower) && one(upper)) "normal_between"
+}
 
 # Responses must be in the range of the distribution. Responses out of range still give numbers, and the fit converges
 gllvam_check_answers <- function(y, v, dist, size = NULL) {
@@ -116,11 +135,9 @@ gllvam_extract_outcome_link <- function(node, allow_3pl = TRUE, disc_lats = char
   no <- \(flag, why) list(ok = FALSE, flag = flag, why = why)
   log_lik <- \(x) tryCatch(hit("identity", gllvam_log_density(x), d = "log_lik"), error = \(e) no("has_nonlinear_latent", conditionMessage(e)))
   if (dist %in% c("asymmetric_laplace", "double_exponential")) {
-    return(no("has_nonsmooth", sprintf("outcome `%s` uses nonsmooth distribution `%s`", node$name, dist)))
+    return(no("has_nonsmooth", NULL))  # the scan of graph_gllvam_view() has named it, and the next one too
   }
-  if (dist_is_chain(dist)) {
-    return(no("has_markov_ssm", sprintf("outcome `%s` uses Markov/SSM distribution `%s`", node$name, dist)))
-  }
+  if (dist_is_chain(dist)) return(no("has_markov_ssm", NULL))
   if (dist == "bernoulli") {
     if (!is.null(args[["logit"]])) return(hit("logit", args[["logit"]]))
     if (!is.null(args[["probit"]])) return(hit("probit", args[["probit"]]))
@@ -186,6 +203,13 @@ gllvam_extract_outcome_link <- function(node, allow_3pl = TRUE, disc_lats = char
   log_lik(node)
 }
 
+# Does jaba.torch have the density of this word: one number on a range without truncation, with a formula in its record
+dist_is_smooth <- function(dist, args) {
+  w <- dsl_dist_table()[[dist]]
+  d <- if (is.function(w$ir)) as.character(w$ir(args)[[1L]]) else "T"
+  d != "T" && !is.null(link_densities[[d]] %||% ir_dist(d)$formula)
+}
+
 # The log density of `of` under a statement, as one expression: the formula of the record with the arguments put in. With censor() a row at
 # a limit has the probability beyond it; the columns .<y>_at_lower and .<y>_at_upper (gllvam_censored()) say which rows these are
 gllvam_log_density <- function(x, of = as.name(x$vars[1L])) {
@@ -197,6 +221,7 @@ gllvam_log_density <- function(x, of = as.name(x$vars[1L])) {
     return(Reduce(\(a, b) call("logaddexp", a, b), Map(\(a, b) call("+", a, b), lw, lp)))
   }
   if (x$dist == "loglik") return(gllvam_write_densities(x$args$ll))
+  if (!dist_is_smooth(x$dist, x$args)) stop(sprintf("`%s` ~ %s(): jaba.torch does not have this distribution for data", deparse1(of), x$dist), call. = FALSE)
   e <- dsl_mix_comp_expr(as.call(c(as.name(x$dist), x$args)), default_obs = of, strict = FALSE)$expr
   lp <- gllvam_write_densities(e)
   if (is.null(x$censor)) return(lp)
@@ -285,8 +310,7 @@ gllvam_censored <- function(g) {
 # with the same location and three times its scale (the tails may be heavy). NULL when there is none
 gllvam_base <- function(x) {
   if (x$dist == "normal") return(x$args)
-  w <- dsl_dist_table()[[x$dist]]
-  if (!is.function(w$ir) || is.null(ir_dist(as.character(w$ir(x$args)[[1L]]))$formula)) return(NULL)
+  if (!dist_is_smooth(x$dist, x$args)) return(NULL)
   d <- dist_of_word(x$dist)
   if (d$discrete || !identical(d$support, c(-Inf, Inf)) || is.null(d$scale)) return(NULL)
   lapply(list(mu = d$location, sigma = call("*", 3, d$scale)), \(e) do.call(substitute, list(e, x$args)))
@@ -299,12 +323,19 @@ gllvam_pools <- function(e, latents) {
   unique(unlist(lapply(reads, \(r) if (length(r$index) == 0L || r$index[1L] == "") r$var)))
 }
 
+# Does the covariance matrix of a latent multi_normal() change from unit to unit? The translated statement is eta[i, 1:K] ~ dmnorm(mean, cov),
+# and then `cov` reads the row i: through tau[grp, ], Phi[, , grp] or a covariate
+gllvam_by_unit <- function(g, v) {
+  lines <- Filter(\(e) identical(e[[1L]], as.name("~")) && v %in% all.vars(e[[2L]]), dsl_calls(graph_translated(g)$code))
+  any(vapply(lines, \(e) any(setdiff(all.vars(e[[2L]]), v) %in% all.vars(e[[3L]]$cov)), NA))
+}
+
 # The transform of a parameter to a scale without bounds: from the range of the word and the shape of a draw, for
-# registered distributions too. normal_above_0 is normal() with a lower bound of 0; the two ends of uniform() are its
+# registered distributions too. A normal() with bounds is in bounded_normal; the two ends of uniform() are its
 # arguments and not in the support of the record. A range for which jaba.torch has no transform stops at the export
 # (spec_canonical_prior_args())
 gllvam_bijector_of <- function(dist) {
-  if (dist == "normal_above_0") return("log")
+  if (dist %in% names(bounded_normal)) return(bounded_normal[[dist]])
   range <- dist_range(dist)
   out <- dist_out(dist)
   if (dist == "uniform") "interval" else if (out == "corr") "corr" else if (out == "matrix") "cov"
@@ -386,7 +417,8 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
     if (isTRUE(dist_is_chain(x$dist)) && (x$observed || x$name %in% latents || x$dist == "markov")) {
       bitset[["has_markov_ssm"]] <- TRUE
       reasons <- c(reasons, sprintf("`%s` ~ %s(): %s", x$name, x$dist, if (x$dist == "markov") {
-        "write `z[t]` given `z[t - 1]` on its own line for each step, and use ecm() or gibbs()"
+        paste("use nuts() when there is a chain for each person, dim = c(N, T); or write each occasion on its own line,",
+          "z2 ~ categorical(P[z1, ], dim = N) |> enumerate(), and use ecm() or gibbs()")
       } else {
         "a series that is a latent variable or data needs nuts()"
       }))
@@ -417,7 +449,7 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
   std_map <- list()
   std_bare <- list()
   z_syms <- character()
-  for (lv in cont_lats) {
+  for (lv in Filter(\(v) !dist_is_chain(nodes[[v]]$dist), cont_lats)) {
     nd <- nodes[[lv]]
     if (!isTRUE(nd$dist == "multi_normal") && is.null(nd$args <- gllvam_base(nd))) {
       bitset[["has_nonlinear_latent"]] <- TRUE
@@ -426,6 +458,11 @@ graph_gllvam_view <- function(g, allow_3pl = TRUE) {
       next
     }
     if (nd$dist == "multi_normal") {
+      if (gllvam_by_unit(g, lv)) {
+        bitset[["has_nonlinear_latent"]] <- TRUE
+        reasons <- c(reasons, paste(c(sprintf("variational() takes one covariance matrix for all units, and that of `%s` changes from unit to unit; use nuts(), or another form.", lv),
+          dsl_group_matrices), collapse = "\n  "))
+      }
       z_nm <- paste0(".z_", lv)
       z_syms <- c(z_syms, z_nm)
       std_bare[[lv]] <- as.name(z_nm)
@@ -667,7 +704,7 @@ graph_gllvam_validate <- function(view, method = NULL) {
     }
   }
   if (length(errs) > 0L) {
-    graph_stop("jaba.torch cannot fit this model:", more = c(errs, if (!any(grepl("needs nuts()", errs, fixed = TRUE))) "Fit it with another method: ecm(), gibbs() or nuts()."))
+    graph_stop("jaba.torch cannot fit this model:", more = c(errs, if (!any(grepl("(needs|use) nuts\\(\\)", errs))) "Fit it with another method: ecm(), gibbs() or nuts()."))
   }
   invisible(TRUE)
 }

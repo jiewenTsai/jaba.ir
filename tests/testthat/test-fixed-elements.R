@@ -266,7 +266,7 @@ test_that("a prior without unknown parameters: the same rule, and the log densit
     expect_equal(mk(TRUE)$lp(u = v) - mk(FALSE)$lp(u = v), 8 * ln(0, 0, 2))
   }
   expect_length(mk(FALSE)$tr$held$u$unknown, 0L)
-  expect_match(mk(FALSE)$tr$held$u$note, "changes the log posterior by a constant only", fixed = TRUE)
+  expect_null(mk(FALSE)$tr$held$u$note)  # nothing to say
 })
 
 test_that("a variable fixed completely is a constant; it is not an unknown of other priors, and u stays latent", {
@@ -278,7 +278,7 @@ test_that("a variable fixed completely is a constant; it is not an unknown of ot
   }), d)
   expect_equal(a$lp(u = u), ln(u[9:12], 0, 3) + ln(y, u[g]))
   expect_length(a$tr$held$u$unknown, 0L)
-  expect_match(a$tr$held$tau$note, "holds the value of `tau`", fixed = TRUE)
+  expect_null(a$tr$held$tau$note)
   expect_false("tau" %in% ir_unknown_vars(a$ir))
   # The whole vector fixed
   b <- fx(jaba_model({

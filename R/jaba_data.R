@@ -16,6 +16,10 @@
 #' `log_time`, and index it with `person_t` and `item_t`. A column made with `c()` and added to the list is matched to the
 #' wrong responses, and nothing can notice it.
 #'
+#' In a long table numeric identifiers are numbered from small to large, and text identifiers and factors in the order in which they first
+#' appear in the rows (the levels of a factor are not used). In a wide table items are numbered by column. `attr(x, "coords")$item` gives
+#' the names in that order: `a[1]` belongs to its first element.
+#'
 #' @param resp Item responses. For wide data: an `N x J` numeric/logical matrix
 #'   or data frame, or a character vector of column names in `data`. For long
 #'   data (when `person` and `item` are supplied): a vector or column name in `data`.

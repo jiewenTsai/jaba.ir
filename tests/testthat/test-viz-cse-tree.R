@@ -47,7 +47,7 @@ test_that("ir_mermaid() and ir_dot() write the picture of plot(), with readable 
   expect_match(ir_dot(gd), "fillcolor=\"#FEFCBF\"", fixed = TRUE)
   expect_error(ir_graph_data(ir_compile(quote({b ~ dnorm(0, 1)}))), "graph of jaba_graph()", fixed = TRUE)
   # A graph with one node has no edges
-  one <- jaba_graph(jaba_model({b ~ normal(0, 1)}), list())
+  one <- jaba_graph(jaba_model({y ~ normal(0, 1) |> manifest()}), list(y = c(0.3, -1)))
   expect_identical(nrow(ir_graph_data(one)$edges), 0L)
   expect_no_match(ir_mermaid(one), "-->", fixed = TRUE)
 })

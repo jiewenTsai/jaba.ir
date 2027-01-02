@@ -68,12 +68,11 @@ test_that("a missing argument and a misspelt name are named", {
     s ~ pc_sd(2)
     y ~ normal(0, s) |> manifest()
   }), gate_data())$nodes$s$args, list(u = 2, alpha = 0.01))
-  g <- jaba_graph(jaba_model({
+  expect_error(jaba_graph(jaba_model({
     bb ~ normal(0, 2, dim = J)
     theta ~ normal(0, 1, dim = N) |> latent()
     y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
-  }), gate_data())
-  expect_error(graph_ir(g), "`y` reads `b`, which is not in the model or the data.\n  Did you mean `bb`?", fixed = TRUE)
+  }), gate_data()), "`y` reads `b`, which is not in the model or the data.\n  Did you mean `bb`?", fixed = TRUE)
 })
 
 test_that("the note on maximised variables is about variables of the persons only", {

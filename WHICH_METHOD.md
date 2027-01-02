@@ -25,10 +25,11 @@ A short rule: `ecm("ml")` or `variational(parameters = "point", prior = FALSE)` 
 
 Each line was seen as a message of a small fit.
 
-- A random effect that the graph does not mark (`u ~ normal(0, sigma, dim = G)`): `ecm()` and `variational()` stop with
-  "The graph does not say how to treat `u`". Write `g |> integrate_out(u)`, or `|> latent()` in the model. `gibbs()` and
-  `nuts()` need nothing.
-- A latent `ar1()` or `random_walk()`: refused by `ecm()`, `gibbs()` and `variational()`; use `nuts()`. A `markov()`
+- A random effect that the model does not mark: write `u ~ normal(0, sigma, dim = G) |> latent()`. No method then needs
+  `integrate_out(u)`. Without the mark `ecm()` and `variational()` stop and print that line; `gibbs()` and `nuts()` need nothing. In
+  `variational()` random effects need no mark when another variable with one value per unit, such as `theta`, is `latent()`. When the
+  random effect is the only such variable, mark it with `|> latent()`.
+- `ar1()` or `random_walk()` as a latent variable or as data: refused by `ecm()`, `gibbs()` and `variational()`; use `nuts()`. A `markov()`
   chain ran in `nuts()` only, with `dim = c(N, T)`.
 - `lkj_corr()`: refused by `ecm()` and `gibbs()`. Give the covariance matrix an `inv_wishart()` prior, or use
   `variational()` (correlations of latent variables) or `nuts()`.
@@ -38,7 +39,9 @@ Each line was seen as a message of a small fit.
   `z ~ categorical(w) |> enumerate()`.
 - `|> tie()`: refused by `ecm()`, `gibbs()` and `variational()`; use `nuts()`, or give the shared elements one index in
   the data.
-- Bounds: `variational()` took `normal(m, s, lower = 0)` and refused `lower =` with `upper =`, and every other bound
-  that was tried. Use `uniform(a, b)`, or another method.
+- Bounds: `variational()` takes `normal(m, s, lower = 0)` and `normal(m, s, lower = a, upper = b)` with two finite numbers, and
+  refuses every other bound. Use `uniform(a, b)`, or another method.
+- A covariance matrix per group, `inv_wishart(dim = G)`: no method takes it. `jaba_graph()` stops and prints a form that runs in
+  all four; three factors are in `COMING_FROM.md`, 'Two groups'.
 - `logLik()` needs a maximum and stops after `gibbs()` and `nuts()`; `AIC()` and `anova()` stop after `variational()` with
   its default. `loo::loo()` works after `gibbs()` only. `?distributions` has the whole table.

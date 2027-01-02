@@ -1,5 +1,19 @@
 # jaba.graph (development version)
 
+- **`jaba_graph()` checks the whole model.** A wrong size, an unknown name or a form that the language does not take stops there, and no
+  longer at `fit()`. A variable that no data read (a prediction) stops there too.
+- `inv_wishart()`, `wishart()` and `lkj_corr()` with a group dimension stop with a form that runs in all four engines: the variables one
+  after the other, as regressions, with numbers for each group. `COMING_FROM.md`, 'Two groups', has it for three factors.
+- A random effect without a mark: `ecm()` and `variational()` print the line of the model with `|> latent()`. With the mark no engine
+  needs `integrate_out(u)`.
+- **`grid(nodes = )` is gone**, because no engine read positions: `grid(n_points = 61)` in `ecm(integral = )`. `|> grid()` in a model takes no
+  argument.
+- `ar1()` and `random_walk()` can be data: `y ~ ar1(rho, s, dim = T) |> manifest()`, for `nuts()`. Missing values in such a series stop.
+- For `variational()`: `normal(m, s, lower = a, upper = b)` as the prior of a parameter; `exponential()` and `inv_gamma()` as data, which stopped
+  with `no such index at level 1`; `ordered()`, `fix()` and `lower = 0` also after `profile_out()`.
+- The messages of `variational()` say which bound, modifier or distribution it does not take and what to write; a response that belongs to
+  no person, a covariance matrix that changes from unit to unit, and a lower bound that is not below the upper one no longer reach Python.
+- The note on `fix()` is printed only when the prior of the fixed elements has unknown parameters, and once.
 - **`summary()` of a fit is one table in all four engines.** It is a data frame whose first five columns are `par`, `estimate`, `sd`,
   `lower`, `upper`; the columns of the engine follow. `rbind(summary(f1)[1:5], summary(f2)[1:5])` puts two fits next to each other.
   `fit_table()` makes such a table for the author of an engine, and its `print()` shows the header lines above it.

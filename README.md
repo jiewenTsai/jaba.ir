@@ -19,7 +19,7 @@ Version: 0.8.1. Status: under active development (not yet on CRAN).
 - **Psychometric Primitives & Dimensional Safety**
   - `|> ordered(axis = )` stick-breaking ascending transform with exact log-Jacobian for 1D/2D/3D cutpoints.
   - `|> fix(values)` and `|> fix(values, as_data = TRUE)` for anchor items, reference categories, and identification constraints.
-  - `multi_normal(mu, sd = s, corr = R)` with `lkj_corr()`, `inv_wishart()`, `dirichlet()`, general $K$-component `mixture()`, `partial_credit()`, `ordered_logistic()`, `ordered_probit()`, `bernoulli_4pl()`, and custom `loglik()`.
+  - `multi_normal(mu, sd = s, corr = R)` with `lkj_corr()`, `inv_wishart()`, `dirichlet()`, general $K$-component `mixture()`, `partial_credit()`, `ordered_logistic()`, `ordered_probit()`, 3PL and 4PL written out, `bernoulli(c + (d - c) * plogis(eta))`, and custom `loglik()`.
   - Smooth covariate curves via `smooth_basis()` and `smooth_curve()` across backends.
 - **Unified Post-Processing Generics**
   - Consistent `coef()`, `vcov()`, `logLik()`, `predict()`, `simulate()`, `smooth_curve()`, `fit_worlds()`, `fit_values()`, and `fit_scores()` across fitted graphs.

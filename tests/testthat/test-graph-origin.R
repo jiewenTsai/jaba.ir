@@ -338,7 +338,9 @@ test_that("the check keeps one row of each kind, and all rows where persons are 
   N <- 30L; J <- 4L
   d <- list(y = rbinom(N * J, 1, 0.5), person = rep(1:N, J), item = rep(1:J, each = N), other = rep(c(2:N, 1L), J), group = rep(1:2, N / 2), z = rnorm(N), N = N, J = J)
   left <- function(theta, eta) length(origin_rows(jaba_graph(eval(bquote(jaba_model({
-    m ~ normal(0, 1, dim = 2); a ~ lognormal(0, 0.5, dim = J); b ~ normal(0, 2, dim = J)
+    .(if ("m" %in% all.vars(theta)) quote(m ~ normal(0, 1, dim = 2)) else quote(m <- 0))
+    .(if ("a" %in% all.vars(eta)) quote(a ~ lognormal(0, 0.5, dim = J)) else quote(a <- 1))
+    b ~ normal(0, 2, dim = J)
     theta ~ .(theta)
     y ~ bernoulli(logit = .(eta)) |> manifest()
   }))), d) |> integrate_out(theta))$data$y)

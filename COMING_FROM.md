@@ -52,36 +52,42 @@ Wald interval, (0.339, 0.768) for `lam[2]` as in lavaan. After `variational()` i
 
 ### Two groups, equal loadings: `cfa(mod, HS, group = "school", group.equal = "loadings")`
 
-A parameter that differs between groups gets a group dimension and is read with `grp[person]`. A parameter that is equal
-has none. A covariance matrix per group is written through its Cholesky factor `L`, a `3 x 3` block per group whose upper
-triangle is held at 0:
+A parameter that differs between groups gets a group dimension and is read with `grp`. A parameter that is equal has none.
+`inv_wishart()` gives one matrix, so a covariance matrix per group is written as regressions: each factor on the ones before
+it, with slopes and an sd for each group. The likelihood is that of a free covariance matrix per group.
 
 ```r
-d$grp <- as.integer(HS$school == "Grant-White") + 1L; d$G <- 2
-Lfix <- array(NA_real_, c(2, 3, 3)); for (k in 1:2) Lfix[k, , ][upper.tri(diag(3))] <- 0
-d$Lfix <- Lfix
+d$grp <- as.integer(HS$school == "Grant-White") + 1L; d$G <- 2        # one value per person
 metric <- jaba_model({
   lam ~ normal(1, 1, dim = J) |> fix(lamfix)            # no group dimension: equal loadings
   nu  ~ normal(0, 5, dim = c(J, G))
   psi ~ inv_gamma(2, 1, dim = c(J, G))
-  L   ~ normal(0, 2, dim = c(G, 3, 3)) |> fix(Lfix)
-  z   ~ multi_normal(zero, cov = I3, dim = N) |> latent()
-  f   <- L[grp[person], fac[item], 1] * z[person, 1] + L[grp[person], fac[item], 2] * z[person, 2] +
-         L[grp[person], fac[item], 3] * z[person, 3]
+  s1  ~ half_normal(2, dim = G); s2 ~ half_normal(2, dim = G); s3 ~ half_normal(2, dim = G)
+  b21 ~ normal(0, 1, dim = G); b31 ~ normal(0, 1, dim = G); b32 ~ normal(0, 1, dim = G)
+  f1  ~ normal(0, s1[grp], dim = N) |> latent()
+  f2  ~ normal(b21[grp] * f1, s2[grp], dim = N) |> latent()
+  f3  ~ normal(b31[grp] * f1 + b32[grp] * f2, s3[grp], dim = N) |> latent()
+  f   <- (fac[item] == 1) * f1[person] + (fac[item] == 2) * f2[person] + (fac[item] == 3) * f3[person]
   y   ~ normal(nu[item, grp[person]] + lam[item] * f, sqrt(psi[item, grp[person]])) |> manifest()
+  var1  <- s1^2                                         # the covariance matrix of the factors, one number per group
+  cov21 <- b21 * var1
+  cov31 <- b31 * var1 + b32 * cov21
+  var2  <- b21 * cov21 + s2^2
+  cov32 <- b31 * cov21 + b32 * var2
+  var3  <- b31 * cov31 + b32 * cov32 + s3^2
 })
-fm <- fit(jaba_graph(metric, d), ml)                    # 1.9 s
+fm <- fit(jaba_graph(metric, d), ml)                    # 1.6 s; ecm("ml") 6.3 s
+confint(fm, "cov21")                                    # (0.204, 0.627) and (0.242, 0.632), as after ecm("ml")
 ```
 
 For free loadings write `lam ~ normal(1, 1, dim = c(J, G)) |> fix(lamfix2)` and `lam[item, grp[person]]`, with
-`lamfix2 = cbind(lamfix, lamfix)` in the data (fit `fc`, 0.4 s). Result: `logLik(fm)` -3686.294 (df 54), `logLik(fc)` -3682.198 (df 60), as lavaan;
-`anova(fm, fc)` gives chi-square 8.192 on 6 df, p = 0.224, as `anova()` of lavaan. The factor covariance matrix of group 1
-is `L1 %*% t(L1)` with `Lh <- array(coef(fm)[grep("^L\\[", names(coef(fm)))], c(2, 3, 3)); L1 <- Lh[1, , ]`: 0.805,
-0.416, 0.169, 0.913, 0.176, 0.305, as `lavInspect(, "cov.lv")`.
+`lamfix2 = cbind(lamfix, lamfix)` in the data (fit `fc`, 0.5 s). Result: `logLik(fm)` -3686.294 (df 54), `logLik(fc)` -3682.198 (df 60), as lavaan;
+`anova(fm, fc)` gives chi-square 8.192 on 6 df, p = 0.224, as `anova()` of lavaan. In group 1 `coef(fm)` has `s1[1]` 0.897
+and `b21[1]` 0.516, so the variance of the first factor is 0.805 and its covariance with the second 0.416, as
+`lavInspect(, "cov.lv")`. `gibbs()` runs the same graph (4 x 1000 draws, 57 s).
 
-**`Phi ~ inv_wishart(nu = 5, Sigma = I3, dim = G)` is not taken by the engines.** `fit()` stops with
-`jaba_model: inv_wishart() gives one matrix; it takes no dim` (seen with `ecm()`, `variational()` and `gibbs()`). Use the
-Cholesky form above.
+**`Phi ~ inv_wishart(nu = 5, Sigma = I3, dim = G)` is not taken**: `jaba_graph()` stops and prints this form for two factors. The
+prior of the form is not an inverse Wishart.
 
 ### A defined parameter: `ab := a*b`
 
@@ -307,7 +313,7 @@ m <- jaba_model({
   alpha ~ normal(0, 2.5)                                # a `~` line declares the parameter and gives its prior
   beta  ~ normal(0, 1)
   sigma ~ half_normal(1)                                # real<lower=0> sigma; sigma ~ normal(0, 1);
-  u     ~ normal(0, sigma, dim = G)                     # vector[G] u;
+  u     ~ normal(0, sigma, dim = G) |> latent()         # vector[G] u; latent() says that it is a random effect
   odds  <- exp(beta)                                    # transformed parameters, generated quantities
   y     ~ bernoulli(logit = alpha + beta * x + u[grp]) |> manifest()
 })
@@ -362,7 +368,7 @@ of PyMC and `|> manifest()` is `observed =`.
 fn <- fit(g, nuts(seed = 1, num_threads = 2))           # Stan, NUTS: 12 s with the compilation, 4 chains x 500
 set.seed(1)
 fg <- fit(g, gibbs(draws = 1000, warmup = 500))         # 15 s, 4 chains
-fv <- fit(g |> integrate_out(u), variational(seed = 1L))  # 2.6 s, no sampling
+fv <- fit(g, variational(seed = 1L))                    # 2.6 s, no sampling
 dn <- posterior::as_draws(fn)                           # a draws_array; also for fg and fv
 posterior::summarise_draws(posterior::subset_draws(dn, variable = c("alpha", "beta", "sigma")))
 nuts_diagnostics(fn)[c("divergent", "max_treedepth_hits", "max_rhat", "min_ess_bulk", "min_ess_tail")]
@@ -370,9 +376,9 @@ nuts_diagnostics(fn)[c("divergent", "max_treedepth_hits", "max_rhat", "min_ess_b
 
 Seen: posterior means of `alpha`, `beta`, `sigma` were -0.306, 0.756, 0.550 (`nuts()`; 0 divergent, R-hat 1.01, 430
 effective draws at least), -0.307, 0.756, 0.541 (`gibbs()`), and -0.302, 0.754, 0.545 (`variational()`).
-`variational()` without `integrate_out(u)` stops with `The graph does not say how to treat u (index grp). Run:
-fit(g |> integrate_out(u), variational())`. Its draws hold `alpha`, `beta`, `sigma` only (1000 draws, one chain): `u` was
-integrated out; `predict(fv, type = "u")` gives its means and SDs.
+`|> latent()` on `u` lets the same graph run in all four engines. Without it `ecm()` and `variational()` stop and print the line with
+`|> latent()`. They integrate `u` out, so the draws of `fv` hold `alpha`, `beta`, `sigma` only (1000 draws, one chain); the samplers
+draw it. `predict(fv, type = "u")` gives its means and SDs after every engine.
 
 ### A derived quantity
 
@@ -394,7 +400,7 @@ mean(rep >= stat(y))                                    # 0.55; observed 0.148, 
 ```
 
 After a sampler each data set uses one draw of the parameters, for the same groups (0.1 s). After
-`variational()` with `integrate_out(u)` the group effects are drawn again, so the groups are new (p = 0.57, 1.3 s). The first
+`variational()` the group effects are drawn again, so the groups are new (p = 0.57, 1.3 s). The first
 line that `simulate()` prints says which of the two it did.
 
 ### Priors and bounds
@@ -403,10 +409,9 @@ line that `simulate()` prints says which of the two it did.
   `lkj_corr(eta, dim = K)`, `flat()`, `half_flat()`. There is no `half_cauchy()`: the message says `Did you mean
   half_t(1, scale)?`. `?distributions` has the whole list.
 - `lower =`, `upper =` are for `normal`, `lognormal`, `student_t`, `exponential`, `gamma`, `beta`. `nuts()`, `gibbs()`
-  and `ecm()` take both (seen with numbers as bounds). `variational()` took `normal(m, s, lower = 0)` and no other bound
-  that was tried (`lower = 1`, `upper =`, and bounds on the other five). For
-  `a ~ normal(1, 1, dim = J, lower = 0, upper = 3)` it stops with `jaba.torch does not take the lower = of a`: the message
-  names `lower =`, but the two-sided bound is what it does not take. Use `uniform(0, 3)`, which it takes, or `nuts()`.
+  and `ecm()` take both (seen with numbers as bounds). `variational()` takes two forms: `normal(m, s, lower = 0)`, and
+  `normal(m, s, lower = a, upper = b)` with two finite numbers, such as `a ~ normal(1, 1, dim = J, lower = 0, upper = 3)`. It stops at
+  every other bound and says so; `uniform(a, b)` is a third way.
 - One element held at a value: `b ~ normal(0, 2, dim = J) |> fix(known)` with `known = c(0, NA, NA, ...)` in the data.
 - A correlation matrix: `R ~ lkj_corr(2, dim = 2)` and `beta ~ multi_normal(mu, sd = tau, corr = R, dim = G)`; then
   `rho <- R[1, 2]` and `confint(f, "rho")`. Seen with 25 groups: `R[2,1]` 0.359 (`nuts()`) and 0.368
