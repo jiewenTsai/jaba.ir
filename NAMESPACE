@@ -65,6 +65,7 @@ export(ir_unknown_vars)
 export(ir_var_support)
 export(ir_var_transform)
 
+S3method(posterior::as_draws,jaba_graph_fit)
 S3method(print,jaba_data)
 S3method(print,jaba_dsl)
 S3method(as.data.frame,jaba_graph)

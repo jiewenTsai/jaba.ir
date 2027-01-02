@@ -24,6 +24,26 @@ graph_fit_result <- function(fit, g, method) {
 #' @name graph_results
 NULL
 
+#' Draws of a fit for the package posterior
+#'
+#' `posterior::as_draws(f)` works on a fit of every method that has draws, so `posterior::summarise_draws(posterior::as_draws(f))`
+#' and the plots of other packages do too. The chains stay apart; `variational()` has one.
+#'
+#' @param x A fit of [fit()][fit.jaba_graph].
+#' @param ... Not used.
+#' @return A `draws_array` of posterior.
+#' @exportS3Method posterior::as_draws
+as_draws.jaba_graph_fit <- function(x, ...) {
+  if (NROW(x$draws) == 0L || NCOL(x$draws) == 0L) {
+    stop(sprintf("as_draws(): this fit of %s() has no draws of the parameters", method_of(x)$name), call. = FALSE)
+  }
+  chain <- x$chain %||% rep(1L, nrow(x$draws))
+  parts <- lapply(unique(chain), \(k) x$draws[chain == k, , drop = FALSE])
+  a <- aperm(array(unlist(parts), c(dim(parts[[1L]]), length(parts))), c(1L, 3L, 2L))
+  dimnames(a) <- list(iteration = NULL, chain = NULL, variable = colnames(x$draws))
+  posterior::as_draws_array(a)
+}
+
 graph_of <- function(f) attr(f, "jaba_graph")
 method_of <- function(f) attr(f, "jaba_method")
 method_caps <- function(m) m$capabilities %||% graph_default_capabilities(m$name)
@@ -46,8 +66,7 @@ graph_name_elements <- function(g, names) {
   out <- gsub(", ", ",", names, fixed = TRUE)
   words <- any(vapply(g$data, \(v) is.character(v) || is.factor(v), NA))
   labels <- if (words || !is.null(g$coords)) {
-    graph_ir(g)
-    g$cache$translated$labels
+    graph_translated(g)$labels
   }
   for (v in intersect(unique(var), base::names(labels))) {
     here <- which(var == v & grepl("[", out, fixed = TRUE))

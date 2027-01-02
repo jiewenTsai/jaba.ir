@@ -4,8 +4,8 @@ Version: 0.8.1
 Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
 Description: Provides the embedded model DSL frontend, graph-level intermediate
     representation (IR), declaration-level static graph planning, and
-    layer/transform planning shared by the RTMB ('jaba.rtmb'), R torch
-    ('jaba.torch'), and conditional inference ('jaba.rcpp') backends.
+    layer/transform planning shared by the engines 'jaba.torch' (variational
+    inference), 'jaba.rcpp' (ECM and Gibbs) and 'jaba.nuts' (Stan).
 Depends:
     R (>= 4.4.0)
 Imports:
@@ -19,6 +19,7 @@ Suggests:
     jsonlite,
     Matrix,
     mgcv,
+    posterior,
     RTMB,
     testthat (>= 3.0.0)
 License: GPL (>= 3)

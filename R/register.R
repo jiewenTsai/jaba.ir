@@ -31,7 +31,7 @@ kept_names <- "normal_above_0" # what the export to jaba.torch calls normal(lowe
 #'   depends on the arguments.
 #' @param random `function(n, ...)`: `n` draws, for [simulate()][simulate.jaba_graph_fit].
 #' @param support `c(lower, upper)` of `x`.
-#' @param init `function(...)`: a typical value, the start of a search. By default the mean of 200 draws, or a point of
+#' @param init `function(...)`: a typical value, the start of a search. By default one draw of `random`, or a point of
 #'   the support.
 #' @param discrete `TRUE` when `x` takes whole numbers only.
 #' @param location,scale Text, written with the arguments: `x = location + scale * z`, where the distribution of `z` does

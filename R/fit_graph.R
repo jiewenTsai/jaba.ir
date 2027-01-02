@@ -113,6 +113,7 @@ graph_check_fit <- function(g, method, name = "g") {
         sprintf("fit(%s, gibbs())", graph_code(Filter(\(a) length(a$vars) > 0L, lapply(g$actions, \(a) utils::modifyList(a, list(vars = setdiff(a$vars, v))))))))
     }
   }
+  graph_translated(g)
   bad <- setdiff(treated, caps$supports_actions)
   if ("profile_out" %in% bad) {
     v <- paste(names(treated)[treated == "profile_out"], collapse = ", ")

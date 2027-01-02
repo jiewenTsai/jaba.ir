@@ -760,7 +760,7 @@ dsl_eval <- function(expr, ctx, label = deparse1(expr), env = ctx$env) {
     error = function(err) {
       if (isTRUE(ctx$strict)) {
         stop(sprintf(
-          "jaba_model (strict): cannot evaluate `%s` from `data` alone (outer R environment is closed in strict mode): %s",
+          "jaba_model: cannot compute %s: %s. The model reads only its data: put what is missing there, as in list(..., N = N).",
           label, conditionMessage(err)
         ), call. = FALSE)
       }

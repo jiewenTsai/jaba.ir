@@ -223,24 +223,33 @@ graph_size <- function(g) {
 }
 graph_dims <- function(g) lapply(graph_size(g), `[[`, "dim")
 
-# The IR that the three engines read now
-graph_ir <- function(g) {
-  if (is.null(g$cache$ir)) {
+# The model with its names, sizes, index columns and outcomes checked, and the data with numbers for the names of the coordinates.
+# The unit is the statement: nothing is expanded to the rows of the data
+graph_translated <- function(g) {
+  if (is.null(g$cache$translated)) {
     graph_check_predictions(g)
     tr <- dsl_translate(graph_marked_model(g), g$data, coords = g$coords)
     data <- g$data
     data[names(tr$data)] <- tr$data
     data[names(tr$constants)] <- tr$constants
-    g$cache$translated <- tr
     g$cache$data <- data
-    g$cache$ir <- ir_compile(tr$code, data)
+    g$cache$translated <- tr
+  }
+  g$cache$translated
+}
+
+# The IR: one entry for each row of the data, for the engines that work by row
+graph_ir <- function(g) {
+  if (is.null(g$cache$ir)) {
+    tr <- graph_translated(g)
+    g$cache$ir <- ir_compile(tr$code, g$cache$data)
   }
   g$cache$ir
 }
 
 # The data as the engine sees them: the names of the coordinates have been replaced by numbers
 graph_data <- function(g) {
-  graph_ir(g)
+  graph_translated(g)
   g$cache$data
 }
 

@@ -1,5 +1,13 @@
 # jaba.graph (development version)
 
+- `graph_symmetries()` and `align_draws()` read index columns with names (`item = "i1"`) as numbers, as the engines do. They found no
+  symmetry in such data, so `gibbs()` and `nuts()` averaged chains with opposite signs: the slopes of a 2PL could come out near 0.
+  A model that cannot be read is an error there, not "none detected".
+- `fit()` checks names, sizes, index columns and outcomes before every method. `variational()` skipped this, and a wrong index or a
+  missing size ended in a message of Python. A size that is missing in `data` is no longer taken from the workspace.
+- `posterior::as_draws()` works on the draws of `variational()` and `nuts()` as it did for `gibbs()`.
+- Names in index columns become numbers without expanding the model to one entry per row: less memory for large data.
+- `predict(f, type = )` of a variable that the model computes skips the rows of the outcomes.
 - There is one picture of a model: that of `plot(g)`. `ir_graph_data()`, `ir_mermaid()`, `ir_dot()` and `ir_plot()` take a graph of
   `jaba_graph()` and give this picture as tables, as text, or drawn. The older picture of a compiled model left: `ir_outline()`, the argument
   `view` ("plan", "moral"), `ir_plot(engine = "igraph")` and `plot()` of the result of `ir_compile()`. In `ir_mermaid()` of a graph the text of the

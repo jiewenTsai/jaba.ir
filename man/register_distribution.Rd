@@ -33,7 +33,7 @@ depends on the arguments.}
 
 \item{support}{\code{c(lower, upper)} of \code{x}.}
 
-\item{init}{\verb{function(...)}: a typical value, the start of a search. By default the mean of 200 draws, or a point of
+\item{init}{\verb{function(...)}: a typical value, the start of a search. By default one draw of \code{random}, or a point of
 the support.}
 
 \item{discrete}{\code{TRUE} when \code{x} takes whole numbers only.}

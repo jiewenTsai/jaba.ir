@@ -36,3 +36,13 @@ test_that("graph_method() fills in what a method named only by its name can do",
   expect_false(nu$capabilities$has_marginal_lik)
 })
 
+
+test_that("names of the index columns become numbers without an expansion to rows", {
+  m <- jaba_model({
+    th ~ normal(0, 1, dim = "pid")
+    y ~ normal(th[person], 1) |> manifest()
+  })
+  g <- jaba_graph(m, list(y = c(0, 1, 2), person = c("u", "v", "u")), coords = list(pid = c("u", "v")))
+  expect_equal(as.vector(jaba.graph:::graph_data(g)$person), c(1, 2, 1))
+  expect_null(g$cache$ir)
+})

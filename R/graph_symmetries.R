@@ -341,7 +341,8 @@ graph_symmetries <- function(g) {
   if (!inherits(g, "jaba_graph")) {
     stop("graph_symmetries: `g` must be a `jaba_graph` object", call. = FALSE)
   }
-  if (is.null(tryCatch(graph_ir(g), error = \(e) NULL))) return(structure(list(), class = "jaba_symmetries"))
+  # Index columns with names are read as numbers, as the engines read them
+  g$data <- graph_data(g)
   meta <- sym_node_meta(g)
   unknown <- names(Filter(\(m) m$stoch && !m$observed, meta))
   lines <- inv_lines(g)

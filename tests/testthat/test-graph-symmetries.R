@@ -655,3 +655,25 @@ test_that("what tells the labels, the signs, or the directions apart is seen in 
   kind(efa(quote(normal(0, 1, dim = c(J, 2))), both))
   expect_identical(runif(1), a)
 })
+
+test_that("names in the index columns give the same symmetries as numbers", {
+  num <- list(person = rep(1:12, 3), item = rep(1:3, each = 12), y = rep(0:1, 18))
+  chr <- utils::modifyList(num, list(person = sprintf("p%02d", num$person), item = sprintf("i%d", num$item)))
+  co <- list(pid = sprintf("p%02d", 1:12), it = sprintf("i%d", 1:3))
+  m <- jaba_model({
+    a ~ normal(0, 1, dim = "it")
+    th ~ normal(0, 1, dim = "pid")
+    y ~ bernoulli(logit = a[item] * th[person]) |> manifest()
+  })
+  expect_no_warning(words <- graph_symmetries(jaba_graph(m, chr, coords = co)))
+  expect_length(words, 1L)
+  expect_identical(words, graph_symmetries(jaba_graph(m, num, coords = co)))
+})
+
+test_that("a model that cannot be read is an error, not a model without symmetries", {
+  m <- jaba_model({
+    th ~ normal(0, 1, dim = absent_size)
+    y ~ normal(th[person], 1) |> manifest()
+  })
+  expect_error(graph_symmetries(jaba_graph(m, list(y = c(0, 1), person = 1:2))), "absent_size")
+})

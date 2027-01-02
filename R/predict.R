@@ -105,6 +105,8 @@ predict.jaba_graph_fit <- function(object, newdata = NULL, type = "response", me
   seen <- unlist(lapply(Filter(\(x) isTRUE(x$observed), g$nodes), `[[`, "vars"), use.names = FALSE)
   # The values come directly from the fit, without computing along the graph
   direct <- type %in% given
+  # A variable of the model does not read the outcomes, so their rows are not computed
+  if (type != "response") plan$groups <- Filter(\(r) !ir$decls[[ir$row_decl[r[1L]]]]$target %in% seen, plan$groups)
   table <- if (type == "response") sim_means else \(dist, v) list(run = \(n, a) rep(NA_real_, n), whole = FALSE)
   at <- \(s) {
     now <- worlds$values(s)

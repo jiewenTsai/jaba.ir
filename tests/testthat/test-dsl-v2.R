@@ -284,7 +284,7 @@ test_that("Knife 3: strict mode closes lexical scope (no .GlobalEnv leakage)", {
     y ~ normal(b[item], 1, observed = TRUE)
   })
   dat <- list(y = c(0.1, -0.1, 0.2, -0.2), item = 1:4)
-  expect_error(dsl_translate(m_leak, dat), "outer R environment is closed")
+  expect_error(dsl_translate(m_leak, dat), "reads only its data")
   # Legacy mode allows outer scope
   expect_silent(dsl_translate(m_leak, dat, strict = FALSE))
 })
