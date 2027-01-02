@@ -118,8 +118,9 @@ sim_sort <- function(x, axis = NULL) {
 
 #' Simulate data from a fit
 #'
-#' Draws new data sets from a fit of a graph. Variables that were integrated out are drawn again from their distribution, so
-#' the data have new persons. All other variables keep their estimates. After a sampler every data set uses one draw of
+#' Draws new data sets from a fit of a graph. Which variables are drawn again is written in the graph, the same after every method:
+#' those with `|> latent()` or `integrate_out()`, so the data have new persons. To keep the persons of the fit, leave the mark out
+#' and use `nuts()` or `gibbs()`; the posterior of the other variables is the same. All other variables keep their estimates. After a sampler every data set uses one draw of
 #' them, so the data include the uncertainty of the parameters. The first line says which variables are drawn again.
 #'
 #' Elements that are missing in the data stay missing, and elements held by `fix()` keep their value. An observed variable with
@@ -294,6 +295,6 @@ sim_says <- function(g, new, kept) {
     message(sprintf("New data: `%s` %s drawn again%s; the other variables keep their values from the fit.", paste(new, collapse = "`, `"),
       if (length(new) > 1L) "are" else "is", if (length(unit) == 1L) sprintf(", so every %s is new", unit) else ""))
   } else {
-    message("New data for the same units: every variable keeps its values from the fit.")
+    message("New data for the same units: every variable keeps its values from the fit. For new units write |> latent() after the prior of their variable and fit again.")
   }
 }

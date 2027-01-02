@@ -34,7 +34,7 @@ test_that("missing answers stay missing, and a sampler gives one draw for each d
     y ~ normal(mu[person], .001) |> manifest()
   })
   f <- sim_fit(m, d, list(list(mu = c(1, 2, 3, 4)), list(mu = c(5, 6, 7, 8))), name = "gibbs")
-  expect_message(new <- simulate(f, nsim = 2, seed = 1), "New data for the same units", fixed = TRUE)
+  expect_message(new <- simulate(f, nsim = 2, seed = 1), "New data for the same units: every variable keeps its values from the fit. For new units write |> latent()", fixed = TRUE)
   expect_equal(new[[1L]]$y, c(1, NA, 3, 4), tolerance = .01)
   expect_equal(new[[2L]]$y, c(5, NA, 7, 8), tolerance = .01)
 })

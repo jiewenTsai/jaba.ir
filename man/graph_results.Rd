@@ -9,6 +9,7 @@
 \alias{anova.jaba_graph_fit}
 \alias{vcov.jaba_graph_fit}
 \alias{coef.jaba_graph_fit}
+\alias{summary.jaba_graph_fit}
 \alias{confint.jaba_graph_fit}
 \title{Results of a fit of a graph}
 \usage{
@@ -26,6 +27,8 @@
 
 \method{coef}{jaba_graph_fit}(object, ...)
 
+\method{summary}{jaba_graph_fit}(object, pars = NULL, ...)
+
 \method{confint}{jaba_graph_fit}(object, parm, level = 0.95, ...)
 }
 \arguments{
@@ -34,6 +37,8 @@
 \item{...}{More fits, or arguments for the method of the engine.}
 
 \item{k}{Penalty for each parameter.}
+
+\item{pars}{Variables (\code{"b"}), elements (\code{"b[2]"}) or positions; by default all that were not integrated out.}
 
 \item{parm, level}{As in \code{\link[stats:confint]{stats::confint()}}. \code{parm} can also name a variable that the model computes with \verb{<-}, for example
 \code{r <- cc / sqrt(cc^2 + v)}: its limits come from the draws, or from the delta method after a maximum.}
@@ -52,4 +57,7 @@ variable. Without integrated variables it is the number of observed values. \cod
 it is the smallest one, so that all use the same.
 
 \code{coef()}, \code{vcov()} and \code{confint()} do not list the variables that were integrated out. Use \code{predict()} for them.
+
+\code{summary()} lists the same elements as \code{coef()}, and a line below the table names the variables that are left out.
+\code{summary(f, pars = "theta")} shows them.
 }

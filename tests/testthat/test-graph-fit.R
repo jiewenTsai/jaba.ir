@@ -42,6 +42,12 @@ test_that("an action stops for a name it cannot use", {
   expect_error(integrate_out(g, "theta"), "without quotes", fixed = TRUE)
   expect_error(integrate_out(g), "without quotes", fixed = TRUE)
   expect_error(g |> integrate_out(theta) |> profile_out(theta), "`theta` is already integrated out", fixed = TRUE)
+  marked <- jaba_graph(jaba_model({
+    theta ~ normal(0, 1, dim = 3) |> latent()
+    y ~ normal(theta[i], 1) |> manifest()
+  }), list(y = 1:3, i = 1:3))
+  expect_error(marked |> integrate_out(theta),
+    "`theta` is already integrated out by `|> latent()` in the model. Leave integrate_out(theta) out.", fixed = TRUE)
   expect_error(g |> cut_from(theta, b), "`b` is not an observed variable", fixed = TRUE)
   expect_error(g |> cut_from(theta), "write the variables and then the outcome", fixed = TRUE)
   expect_equal(vapply((g |> cut_from(theta, b, y))$actions, `[[`, "", "from"), c("y", "y"))

@@ -41,4 +41,4 @@ Each line was seen as a message of a small fit.
 - Bounds: `variational()` took `normal(m, s, lower = 0)` and refused `lower =` with `upper =`, and every other bound
   that was tried. Use `uniform(a, b)`, or another method.
 - `logLik()` needs a maximum and stops after `gibbs()` and `nuts()`; `AIC()` and `anova()` stop after `variational()` with
-  its default. `loo::loo()` works after `gibbs()` only. `?distributions` has the whole table.
+  its default. `loo::loo()` works after `gibbs()`, and after `nuts()` for the models that `gibbs()` takes. `?distributions` has the whole table.

@@ -43,5 +43,6 @@ print.jaba_fit_table <- function(x, digits = 4L, n = Inf, ...) {
   shown <- seq_len(min(nrow(x), n))
   print.data.frame(x[shown, , drop = FALSE], digits = digits, row.names = FALSE)
   if (nrow(x) > length(shown)) cat(sprintf("... %d more rows, print(x, n = Inf) shows them\n", nrow(x) - length(shown)))
+  if (!is.null(attr(x, "note"))) cat(attr(x, "note"), sep = "\n")
   invisible(x)
 }

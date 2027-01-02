@@ -20,8 +20,9 @@ A list of \code{nsim} data lists. Each one goes to \code{\link[=jaba_graph]{jaba
 values that produced it.
 }
 \description{
-Draws new data sets from a fit of a graph. Variables that were integrated out are drawn again from their distribution, so
-the data have new persons. All other variables keep their estimates. After a sampler every data set uses one draw of
+Draws new data sets from a fit of a graph. Which variables are drawn again is written in the graph, the same after every method:
+those with \verb{|> latent()} or \code{integrate_out()}, so the data have new persons. To keep the persons of the fit, leave the mark out
+and use \code{nuts()} or \code{gibbs()}; the posterior of the other variables is the same. All other variables keep their estimates. After a sampler every data set uses one draw of
 them, so the data include the uncertainty of the parameters. The first line says which variables are drawn again.
 }
 \details{
