@@ -579,8 +579,9 @@ need_draws <- function(f, what) {
     graph_stop(sprintf("loo() and waic() are not available after %s().", name),
       sprintf("loo::%s(fit(%s, gibbs()))", sub("()", "", what, fixed = TRUE), graph_code(graph_of(f)$actions)))
   }
-  # Loading jaba.rcpp registers its methods
-  if (!requireNamespace("jaba.rcpp", quietly = TRUE)) {
+  # Loading jaba.rcpp registers its methods. It is not in Suggests, because it imports this package
+  engine <- "jaba.rcpp"
+  if (!requireNamespace(engine, quietly = TRUE)) {
     graph_stop(sprintf("%s after %s() needs the package jaba.rcpp, which is not installed.", what, name),
       more = "remotes::install_github(\"jiewenTsai/jaba.rcpp\") installs it.")
   }
