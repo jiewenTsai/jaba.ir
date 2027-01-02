@@ -11,7 +11,7 @@
 #'   their best value, together with the other parameters; `variational()` with a distribution for the parameters gives them one too. It must
 #'   be the last action.
 #' * `condition_out()` conditions on the sufficient statistic of the variable (conditional maximum likelihood).
-#' * `cut_from()` estimates a variable without the information of one outcome. `gibbs()` leaves that outcome out of the step of the
+#' * `cut_from()` estimates variables without the information of one outcome, whose name comes last: `cut_from(g, a, b, time)`. `gibbs()` leaves that outcome out of the step of the
 #'   variable; `variational()` fits the model without the outcome first, and then the rest given that answer. The result is not
 #'   the posterior of the model.
 #' * `given()` holds variables at what another fit says about them, with its uncertainty, and estimates the rest. The other fit can be
@@ -20,9 +20,7 @@
 #'   For example, `undo(g, theta)` before a sampler that is to draw `theta`.
 #'
 #' @param g A graph from [jaba_graph()].
-#' @param ... Names of variables, without quotes.
-#' @param v Name of a variable, without quotes.
-#' @param y Name of an observed variable, without quotes.
+#' @param ... Names of variables, without quotes. For `cut_from()` the last one is the outcome.
 #' @return A graph.
 #' @examples
 #' rasch <- jaba_model({
@@ -49,7 +47,13 @@ condition_out <- function(g, v) graph_act(g, "condition_out", graph_names(substi
 
 #' @rdname graph_actions
 #' @export
-cut_from <- function(g, v, y) graph_act(g, "cut_from", graph_names(substitute(list(v))), from = graph_names(substitute(list(y))))
+cut_from <- function(g, ...) {
+  names <- graph_names(substitute(list(...)))
+  if (length(names) < 2L) stop("cut_from(): write the variables and then the outcome that they must not learn from, for example cut_from(g, b, time)", call. = FALSE)
+  from <- names[length(names)]
+  for (v in names[-length(names)]) g <- graph_act(g, "cut_from", v, from = from)
+  g
+}
 
 #' @rdname graph_actions
 #' @param fit A fit of another model, with the same variables.

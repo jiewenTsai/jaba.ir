@@ -813,10 +813,10 @@ ir_builtin_funs <- list(
     )
     stats::plogis(h)
   },
-  softplus = function(x) ifelse(x > 30, x, log1p(exp(x))),
+  softplus = function(x) pmax(x, 0) + log1p(exp(-abs(x))),
   log_cosh = function(x) { ax <- abs(x); ax + log1p(exp(-2 * ax)) - log(2) },
   nn_monotone = function(x, w1, b1, w2, b2 = 0) {
-    sp <- function(v) ifelse(v > 30, v, log1p(exp(v)))
+    sp <- function(v) log1p(exp(v))  # without pmax() the engines see that it is smooth; a weight is never near 700
     sum(sp(w2) * tanh(sp(w1) * x + b1)) + b2
   },
   nn_mlp = function(x, w1, b1, w2, b2 = 0) {

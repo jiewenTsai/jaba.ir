@@ -16,7 +16,7 @@ profile_out(g, ...)
 
 condition_out(g, v)
 
-cut_from(g, v, y)
+cut_from(g, ...)
 
 given(g, fit, ...)
 
@@ -30,8 +30,6 @@ undo(g, ...)
 \item{v}{Name of a variable, without quotes.}
 
 \item{fit}{A fit of another model, with the same variables.}
-
-\item{y}{Name of an observed variable, without quotes.}
 }
 \value{
 A graph.
@@ -47,7 +45,7 @@ The graph keeps the actions in the order you wrote them, and \code{print()} show
 their best value, together with the other parameters; \code{variational()} with a distribution for the parameters gives them one too. It must
 be the last action.
 \item \code{condition_out()} conditions on the sufficient statistic of the variable (conditional maximum likelihood).
-\item \code{cut_from()} estimates a variable without the information of one outcome. \code{gibbs()} leaves that outcome out of the step of the
+\item \code{cut_from()} estimates variables without the information of one outcome, whose name comes last: \code{cut_from(g, a, b, time)}. \code{gibbs()} leaves that outcome out of the step of the
 variable; \code{variational()} fits the model without the outcome first, and then the rest given that answer. The result is not
 the posterior of the model.
 \item \code{given()} holds variables at what another fit says about them, with its uncertainty, and estimates the rest. The other fit can be

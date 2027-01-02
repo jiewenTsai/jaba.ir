@@ -131,7 +131,7 @@ spec_canonical_prior_args <- function(dist, args, inline_fn) {
 #' @return A list with `spec`, `view`, and (when `out_dir` is provided) `spec_path` and `bin_path`.
 #' @export
 graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
-  g <- gllvam_censored(gllvam_coded(g))
+  g <- gllvam_constants(gllvam_censored(gllvam_coded(g)))
   view <- graph_gllvam_view(g, allow_3pl = allow_3pl)
   graph_gllvam_validate(view)
 

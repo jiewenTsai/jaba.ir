@@ -30,6 +30,20 @@ gllvam_coded <- function(g) {
   g
 }
 
+# An argument of a prior that reads data only and is built with a function of R, such as diag(3) or rep(0, K), is a constant: its value
+# goes along as data
+gllvam_constants <- function(g) {
+  language <- c(dsl_elementwise, dsl_reducers, "[", "c", ":", "%*%", "t")
+  for (x in g$nodes) if (x$op == "~" && !x$observed) for (k in seq_along(x$args)) {
+    e <- x$args[[k]]
+    if (!is.call(e) || !all(all.vars(e) %in% names(g$data)) || all(setdiff(all.names(e), all.vars(e)) %in% language)) next
+    v <- sprintf(".%s_%s", x$name, names(x$args)[k])
+    g$data[[v]] <- eval(e, graph_data(g), g$model$env %||% baseenv())
+    g$nodes[[x$name]]$args[[k]] <- as.name(v)
+  }
+  g
+}
+
 # The gate before handing over to jaba.torch: every part of a statement must have a counterpart; stop if it has none,
 # never skip it
 gllvam_check_statements <- function(g, allow_3pl, disc_lats, inline_fn) {

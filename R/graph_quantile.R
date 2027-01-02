@@ -99,6 +99,8 @@ graph_check_quantile_at <- function(g, lines, p) {
     own <- takes_up
   }
   if (length(own) > 0L) {
+    # Before anything is integrated out, item parameters are in `own` too: the person effect is the one whose SD is estimated
+    own <- c(Filter(\(v) length(graph_scale_of(g, v)) > 0L, own), own)
     warning(sprintf(paste0("`%s` is modelled at %s with the person effect `%s`.\n  The SD of `%s` can be too large, most of all with few rows of `%s` per person.\n",
       "  If the spread of `%s` changes with a predictor, its slope is pulled toward the slope of the mean.\n",
       "  With one row per person, slopes at different quantiles come out nearly the same, even when they differ."), y, at, own[1L], own[1L], y, y), call. = FALSE)

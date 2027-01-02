@@ -104,3 +104,14 @@ test_that("the way out names the person effect, also when nothing was integrated
     expect_error(try_(quote(be[item] + r * theta[person]), quote(sb ~ half_normal(1)), out), "because `theta` is measured by other outcomes", fixed = TRUE)
   }
 })
+
+test_that("the warning names the person effect, not an item parameter, when nothing is integrated out", {
+  m <- jaba_model({
+    b ~ normal(0, 2, dim = J)
+    st ~ half_normal(1)
+    tau ~ normal(0, st, dim = N)
+    s ~ half_normal(1)
+    t ~ asymmetric_laplace(b[item] + tau[person], s, p = .9, observed = TRUE)
+  })
+  expect_warning(graph_check_quantile(jaba_graph(m, qd)), "with the person effect `tau`", fixed = TRUE)
+})

@@ -18,7 +18,25 @@
 - `summary(g)` gives the table of `as.data.frame(g)`. `print(g)` and `plot(g)` say by which index a variable is read: `[500 values, by person]`.
 - An unknown distribution names the one that was meant: for `dnorm()` it is `normal`, for `half_cauchy()` `half_t(1, scale)`.
 - For packages with methods of their own: `graph_ir(g)` and `graph_translated(g)` give what the graph already worked out.
-
+- Two fits in a row, `cut_from()` and `given()` with `variational()`:
+  - The held variables are data of the second model, and the uncertainty of the first fit enters by one rule. For held parameters
+    there is one fit and a straight line that says how the other parameters move with them; two more fits test the line, and when it is
+    off by more than 0.2 sd, a message says so and the second model is fitted at 50 sets of values. Held latent variables always get the
+    50 fits. Before, there were 20 full fits from the start, each in a call of its own.
+  - `cut_from(g, a, b, time)` takes several variables. The last name is the outcome.
+  - When the prior of a held variable has unknowns, such as the mean of the item difficulties, they are answered too. They stayed at
+    their own priors.
+  - Values with a fixed part, `loadings |> fix(c(1, NA, NA))`, can be held.
+- `fit_worlds()`, `simulate()` and everything else that takes sets of values from a fit of `variational()`: the abilities and classes of a set
+  are drawn from their distribution given the parameters of that set, so they are plausible values. They were drawn apart from the
+  parameters, which made the mean ability and the mean difficulty nearly independent. They are drawn when asked and not stored.
+- `second ~ bernoulli(logit = c0 + c1 * x, dim = N)`, a latent class of two with a covariate of the person, gave wrong estimates with
+  `variational()` without any message: the N probabilities were multiplied for every person. `categorical()` was right.
+- `variational()` takes `diag(3)`, `rep(0, K)` and other functions of R in the arguments of a prior when they read data only.
+- `ecm()` takes `nn_monotone()` and `softplus()`. It refused them as functions with a jump.
+- The warning about a quantile other than 0.5 named an item parameter as the person effect when nothing was integrated out yet.
+- `register_torch_solver()` with a distribution `q` of your own for the units (`variational_objective(q = )` in pyjaba): the units go first and then
+  everything together. From the start values the search could end with all slopes at 0.
 - `graph_symmetries()` and `align_draws()` read index columns with names (`item = "i1"`) as numbers, as the engines do. They found no
   symmetry in such data, so `gibbs()` and `nuts()` averaged chains with opposite signs: the slopes of a 2PL could come out near 0.
   A model that cannot be read is an error there, not "none detected".

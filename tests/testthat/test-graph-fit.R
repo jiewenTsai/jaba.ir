@@ -43,6 +43,8 @@ test_that("an action stops for a name it cannot use", {
   expect_error(integrate_out(g), "without quotes", fixed = TRUE)
   expect_error(g |> integrate_out(theta) |> profile_out(theta), "`theta` is already integrated out", fixed = TRUE)
   expect_error(g |> cut_from(theta, b), "`b` is not an observed variable", fixed = TRUE)
+  expect_error(g |> cut_from(theta), "write the variables and then the outcome", fixed = TRUE)
+  expect_equal(vapply((g |> cut_from(theta, b, y))$actions, `[[`, "", "from"), c("y", "y"))
   expect_error(g |> profile_out(b) |> integrate_out(theta), "Run: g |> integrate_out(theta) |> profile_out(b)", fixed = TRUE)
 })
 
