@@ -54,6 +54,26 @@ the measurement model of a structural model, or the calibration of an item bank.
 For example, \code{undo(g, theta)} before a sampler that is to draw \code{theta}.
 }
 }
+\section{Latent classes}{
+
+The likelihood of a model with latent classes often has several maxima. \code{variational()} and \code{ecm()} therefore try 10 starting
+points and say how many of them reached the highest value. When only one did, use more: \code{starts = 50}.
+
+The labels of the classes are a question of their own, and more starts do not answer it. In a cognitive diagnosis model the value
+1 of an attribute means mastery, but a model that gives each group of persons a success probability of its own, such as the
+G-DINA model with the identity link, has the same likelihood when 0 and 1 change places. Write into the model what the labels
+mean:
+\itemize{
+\item guessing and slipping: \code{g ~ beta(1, 4, dim = J)} and \code{s ~ beta(1, 4, dim = J)}, not \code{beta(1, 1)};
+\item effects of an attribute: \code{d ~ half_normal(2, dim = J)}, so mastery cannot lower the probability;
+\item one probability per group: \code{p ~ beta(1 + m, 2 - m, dim = M)}, where the data column \code{m} is the share of the attributes of
+the item that the group has.
+}
+
+The first start is at the means of these priors, also with maximum likelihood, and the labels follow from it. To check them, see
+that the probability of mastery from \code{predict()} goes up with the total score.
+}
+
 \examples{
 rasch <- jaba_model({
   b ~ normal(0, 3, dim = J)

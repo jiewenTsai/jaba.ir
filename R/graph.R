@@ -49,7 +49,35 @@ jaba_graph <- function(model, data, coords = NULL) {
   g <- structure(list(model = model, data = data, coords = coords, nodes = nodes, actions = list(),
     cache = new.env(parent = emptyenv())), class = "jaba_graph")
   graph_size(g)
+  graph_check_lengths(g)
   g
+}
+
+# x[person] and theta[person] use the same numbers, so a data vector x and an unknown theta have the same length on that axis.
+# When persons were left out and numbered again and x was not, every x after them belongs to another person. An index
+# that is too large stops in the translation; here the lengths of the two are compared
+graph_check_lengths <- function(g) {
+  dims <- graph_dims(g)
+  long <- list()
+  walk <- function(e, see) {
+    if (!is.call(e)) return()
+    if (identical(e[[1L]], as.name("[")) && is.name(e[[2L]])) {
+      ix <- as.list(e)[-(1:2)]
+      for (a in seq_along(ix)) if (is.name(ix[[a]]) && nzchar(as.character(ix[[a]]))) see(as.character(e[[2L]]), as.character(ix[[a]]), a, length(ix))
+    }
+    for (p in as.list(e)[-1L]) if (!missing(p)) walk(p, see)
+  }
+  unknown <- graph_unknown(g)
+  for (x in g$nodes) walk(x$rhs, \(v, i, a, n) {
+    if (v %in% unknown && i %in% names(g$data) && length(dims[[v]]) == n) long[[i]] <<- c(long[[i]], stats::setNames(dims[[v]][a], v))
+  })
+  for (x in g$nodes) walk(x$rhs, \(v, i, a, n) {
+    size <- dim(g$data[[v]]) %||% length(g$data[[v]])
+    if (v %in% names(g$data) && !v %in% names(g$nodes) && length(size) == n && !is.null(long[[i]]) && !size[a] %in% long[[i]]) {
+      stop(sprintf("jaba_graph: `%s` has %d values and `%s` has %d, but `%s` is the index of both. Give `%s` one value for each element of `%s`, in the same order.",
+        v, size[a], names(long[[i]])[1L], long[[i]][[1L]], i, v, names(long[[i]])[1L]), call. = FALSE)
+    }
+  })
 }
 
 # One statement. The expression stays as the user wrote it; only dim, observed and the algorithm markers are taken out
@@ -191,6 +219,8 @@ graph_width <- function(e, dims, data, n = -1L) {
     whole <- identical(e[[length(e)]], quote(expr = ))
     if (whole) return(if (known(e[[2L]])) utils::tail(shape(e[[2L]]), 1L) else NA_integer_)
     k <- e[[length(e)]]
+    # A name can hold several indices (x[, cols]); one per unit counts as 1
+    if (is.name(k) && known(k)) return(if (shape(k)[1L] == n) 1L else shape(k)[1L])
     if (!is.call(k) || !identical(k[[1L]], as.name(":"))) return(1L)
     return(tryCatch(length(eval(k, data, baseenv())), error = \(e) NA_integer_))
   }

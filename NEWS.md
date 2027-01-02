@@ -37,6 +37,16 @@
 - The warning about a quantile other than 0.5 named an item parameter as the person effect when nothing was integrated out yet.
 - `register_torch_solver()` with a distribution `q` of your own for the units (`variational_objective(q = )` in pyjaba): the units go first and then
   everything together. From the start values the search could end with all slopes at 0.
+- `jaba_graph()` stops when a data vector and an unknown are read by the same index and have different lengths: `x[person]` with 1000
+  values next to `theta[person]` with 999. After `jaba_data()` left out a person without answers, every `x` behind that person was
+  silently given to the wrong one.
+- Help on latent classes in `?integrate_out`: several starting points, and how to say in the model what the labels of the classes mean.
+- A class variable with one class (`K = 1`) stops with how to write that model without it; the message was "non-numeric argument to
+  binary operator".
+- For jaba.torch: an index column such as `s1` in `log(start[s1])` has the width of the
+  column, not 1, so a latent transition model over whole paths fits.
+- For engine packages: `start_from_data()` places the parameters that are the mean or sd of a continuous outcome at the mean and sd of
+  the data; `starts_text()` and `starts_report()` describe a fit with several starts.
 - `graph_symmetries()` and `align_draws()` read index columns with names (`item = "i1"`) as numbers, as the engines do. They found no
   symmetry in such data, so `gibbs()` and `nuts()` averaged chains with opposite signs: the slopes of a 2PL could come out near 0.
   A model that cannot be read is an error there, not "none detected".

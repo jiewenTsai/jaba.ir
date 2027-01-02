@@ -451,6 +451,36 @@ derived_limits <- function(f, v, level) {
   out
 }
 
+#' Several starting points
+#'
+#' For engine packages. `variational(starts = )` of jaba.torch and `ecm(starts = )` of jaba.rcpp keep the fit with the highest value.
+#' The fit has a table `starts` with one row per start: its `value`, whether it `converged`, and which one was `kept`.
+#' `starts_text()` says how many of them reached the highest value, and `starts_report()` gives a message when only one did.
+#' @param starts The table, or `NULL`.
+#' @return `starts_text()` a string, or `NULL` for one start.
+#' @keywords internal
+#' @export
+starts_text <- function(starts) {
+  if (NROW(starts) < 2L) return(NULL)
+  top <- starts$value[starts$kept]
+  out <- sprintf("the highest value was reached by %d of %d starts", starts_at_top(starts), nrow(starts))
+  lost <- sum(!starts$converged)
+  if (lost == 0L) return(out)
+  higher <- max(-Inf, starts$value[!starts$converged], na.rm = TRUE) > top + 0.01 && starts$converged[starts$kept]
+  paste0(out, sprintf("; %d did not converge%s", lost, if (higher) ", and ended higher" else ""))
+}
+
+# Two fits are the same maximum when their values differ by less than 0.01
+starts_at_top <- function(starts) sum(starts$value > starts$value[starts$kept] - 0.01 & starts$converged == starts$converged[starts$kept], na.rm = TRUE)
+
+#' @rdname starts_text
+#' @export
+starts_report <- function(starts) {
+  if (NROW(starts) > 1L && starts$converged[starts$kept] && starts_at_top(starts) == 1L) {
+    message(sprintf("Only 1 of %d starts reached the highest value, so there may be a higher one: try starts = %d.", nrow(starts), 5L * nrow(starts)))
+  }
+}
+
 # Without convergence it is not at the maximum, and neither the standard errors nor the log-likelihood mean anything
 check_converged <- function(f, what) {
   ok <- f$converged %||% if (!is.null(f$convergence)) f$convergence == 0

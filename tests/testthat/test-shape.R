@@ -47,3 +47,16 @@ test_that("the size of a vector is not read through a computed variable: the com
   g <- jaba_graph(m, list(X = matrix(c(1, 1, 1, 0, 1, 2), 3, 2), y = c(1, 2, 3, 3)))
   expect_identical(dims_of(g)$w, 3L)
 })
+
+test_that("a covariate has one value for each element of the unknown that the same index reads", {
+  m <- jaba_model({
+    g ~ normal(0, 1)
+    theta ~ normal(0, 1, dim = N) |> latent()
+    y ~ bernoulli(logit = theta[person] + g * x[person] + e[item, kind]) |> manifest()
+  })
+  d <- list(y = rep(0:1, 3), person = rep(1:3, 2), item = rep(1:2, each = 3), kind = rep(1, 6), N = 3, x = c(1, 2, 3), e = matrix(0, 2, 2))
+  expect_s3_class(jaba_graph(m, d), "jaba_graph")
+  # A person without answers was dropped and the others were numbered again, but x still has the old rows
+  expect_error(jaba_graph(m, modifyList(d, list(x = 1:4))), "`x` has 4 values and `theta` has 3, but `person` is the index of both", fixed = TRUE)
+  expect_error(jaba_graph(m, modifyList(d, list(x = 1:2))), "`x` has 2 values and `theta` has 3")
+})

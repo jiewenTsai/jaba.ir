@@ -30,17 +30,20 @@ gllvam_coded <- function(g) {
   g
 }
 
-# An argument of a prior that reads data only and is built with a function of R, such as diag(3) or rep(0, K), is a constant: its value
-# goes along as data
+# A part of an argument of a prior that reads data only and is built with a function of R, such as diag(3) or rep(0, K), is a constant:
+# its value goes along as data
 gllvam_constants <- function(g) {
   language <- c(dsl_elementwise, dsl_reducers, "[", "c", ":", "%*%", "t")
-  for (x in g$nodes) if (x$op == "~" && !x$observed) for (k in seq_along(x$args)) {
-    e <- x$args[[k]]
-    if (!is.call(e) || !all(all.vars(e) %in% names(g$data)) || all(setdiff(all.names(e), all.vars(e)) %in% language)) next
-    v <- sprintf(".%s_%s", x$name, names(x$args)[k])
-    g$data[[v]] <- eval(e, graph_data(g), g$model$env %||% baseenv())
-    g$nodes[[x$name]]$args[[k]] <- as.name(v)
+  put <- function(e, name) {
+    if (!is.call(e)) return(e)
+    known <- all(all.vars(e) %in% names(g$data))
+    if (known && all(setdiff(all.names(e), all.vars(e)) %in% language)) return(e)
+    if (!known) return(as.call(c(e[[1L]], lapply(as.list(e)[-1L], \(a) if (dsl_is_empty(a)) a else put(a, name)))))
+    v <- sprintf(".%s_%d", name, length(g$data))
+    g$data[[v]] <<- eval(e, graph_data(g), g$model$env %||% baseenv())
+    as.name(v)
   }
+  for (x in g$nodes) if (x$op == "~" && !x$observed) g$nodes[[x$name]]$args <- lapply(x$args, put, name = x$name)
   g
 }
 

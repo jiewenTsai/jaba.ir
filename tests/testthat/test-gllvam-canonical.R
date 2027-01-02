@@ -131,8 +131,8 @@ test_that("an argument of a prior that is built with a function of R is sent as 
     y ~ normal(x %*% be, 1, observed = TRUE)
   })
   s <- graph_gllvam_spec(jaba_graph(m, list(x = matrix(1:30 / 10, 10), y = 1:10 / 10)), out_dir = tempfile("spec_"))$spec
-  expect_equal(s$layer2_u[[1L]]$arg_asts[[2L]], list(kind = "var", name = ".be_cov"))
-  expect_equal(as.integer(s$data_manifest[[".be_cov"]]$shape), c(3L, 3L))
+  sent <- s$layer2_u[[1L]]$arg_asts[[2L]]$name
+  expect_equal(as.integer(s$data_manifest[[sent]]$shape), c(3L, 3L))
 })
 
 test_that("nn_monotone() and softplus() have no jump and do not overflow", {

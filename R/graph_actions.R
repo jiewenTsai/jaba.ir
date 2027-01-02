@@ -19,6 +19,22 @@
 #' * `undo()` takes back what an action, or `|> latent()` in the model, says about the variables: they are plain unknowns again.
 #'   For example, `undo(g, theta)` before a sampler that is to draw `theta`.
 #'
+#' @section Latent classes:
+#' The likelihood of a model with latent classes often has several maxima. `variational()` and `ecm()` therefore try 10 starting
+#' points and say how many of them reached the highest value. When only one did, use more: `starts = 50`.
+#'
+#' The labels of the classes are a question of their own, and more starts do not answer it. In a cognitive diagnosis model the value
+#' 1 of an attribute means mastery, but a model that gives each group of persons a success probability of its own, such as the
+#' G-DINA model with the identity link, has the same likelihood when 0 and 1 change places. Write into the model what the labels
+#' mean:
+#' * guessing and slipping: `g ~ beta(1, 4, dim = J)` and `s ~ beta(1, 4, dim = J)`, not `beta(1, 1)`;
+#' * effects of an attribute: `d ~ half_normal(2, dim = J)`, so mastery cannot lower the probability;
+#' * one probability per group: `p ~ beta(1 + m, 2 - m, dim = M)`, where the data column `m` is the share of the attributes of
+#'   the item that the group has.
+#'
+#' The first start is at the means of these priors, also with maximum likelihood, and the labels follow from it. To check them, see
+#' that the probability of mastery from `predict()` goes up with the total score.
+#'
 #' @param g A graph from [jaba_graph()].
 #' @param ... Names of variables, without quotes. For `cut_from()` the last one is the outcome.
 #' @return A graph.

@@ -107,6 +107,7 @@ graph_check_fit <- function(g, method, name = "g") {
   self <- sprintf("%s()", method$name)
   without <- \(do) graph_code(Filter(\(a) !a$do %in% do, g$actions))
   graph_check_predictions(g)
+  graph_check_one_class(g)
   if (!isTRUE(caps$supports_fix_integrated)) {
     for (v in graph_with(g, "integrate_out")) if (isTRUE(g$nodes[[v]]$fixed)) {
       graph_stop(sprintf("`%s` has elements held by fix(), and %s cannot integrate out the others alone.", v, self),
@@ -143,6 +144,17 @@ graph_check_fit <- function(g, method, name = "g") {
   graph_note_missing(g)
   if (maximises) graph_note_maximised(g)
   invisible(TRUE)
+}
+
+# A class variable with one class has nothing to estimate
+graph_check_one_class <- function(g) {
+  for (x in g$nodes) if (identical(x$dist, "categorical") && !x$observed) {
+    p <- x$args$p %||% x$args$logit
+    if (isTRUE(graph_width(p, graph_dims(g), g$data, if (is.name(p)) -1L else as.integer(graph_dims(g)[[x$name]][1L])) == 1L)) {
+      graph_stop(sprintf("`%s` has one class, so there is no class to find.", x$name),
+        more = sprintf("Write the model with one class without `%s`: p[item] in place of p[item, %s[person]]. Its logLik() and BIC() compare with those of more classes.", x$name, x$name))
+    }
+  }
 }
 
 # An unobserved node that no data read is a prediction and cannot be fitted

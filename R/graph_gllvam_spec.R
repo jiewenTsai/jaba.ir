@@ -374,6 +374,8 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
     )
   })
 
+  from_data <- start_from_data(graph_ir(g), graph_with(g, "integrate_out"))
+
   # Layer 2 u & Layer 3 h parameter blocks (supporting ordered, fix, corr, cov, interval, simplex)
   integrated <- graph_with(g, "integrate_out")
   prior_block_spec <- function(v, layer_tag) {
@@ -398,7 +400,8 @@ graph_gllvam_spec <- function(g, out_dir = NULL, allow_3pl = TRUE) {
       unc_dim = unc_dim,
       ordered_axis = wrap$ordered_axis,
       fix_vals = if (!is.null(wrap$fix_vals)) I(wrap$fix_vals) else NULL,
-      arg_asts = spec_canonical_prior_args(dist, nd$args, inline_fn)
+      arg_asts = spec_canonical_prior_args(dist, nd$args, inline_fn),
+      start = if (is.null(wrap$fix_vals) && is.null(wrap$ordered_axis)) lapply(from_data[[v]], I)
     )
   }
 
