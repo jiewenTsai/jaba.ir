@@ -3,13 +3,13 @@ rd <- c(list(N = 30, J = 4, y = rep(0:1, length.out = 120)), as.list(expand.grid
 rm1 <- jaba_model({
   b ~ normal(0, 3, dim = J)
   theta ~ normal(0, 1, dim = N)
-  y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+  y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
 })
 rm2 <- jaba_model({
   a ~ lognormal(0, .5, dim = J)
   b ~ normal(0, 3, dim = J)
   theta ~ normal(0, 1, dim = N)
-  y ~ bernoulli(logit = a[item] * theta[person] - b[item], observed = TRUE)
+  y ~ bernoulli(logit = a[item] * theta[person] - b[item]) |> manifest()
 })
 res <- function(g, name, ...) graph_fit_result(structure(list(), class = "fake_fit"), g, graph_method(name, ...))
 registerS3method("vcov", "fake_fit", function(object, ...) diag(2))
@@ -58,7 +58,7 @@ test_that("fits with different targets or data are not compared", {
   held <- jaba_graph(jaba_model({
     b ~ normal(0, 3, dim = J) |> fix(b0)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   }), c(rd, list(b0 = c(0, NA, NA, NA))))
   expect_match(says(AIC(f, res(held |> condition_out(theta), "ecm", "ml"))), "`theta` is conditioned out in only one", fixed = TRUE)
   expect_match(says(AIC(f, res(m2, "ecm", "ml", laplace()))), "The Laplace error changes AIC.", fixed = TRUE)

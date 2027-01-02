@@ -33,44 +33,44 @@ fixed <- list(
     s ~ half_normal(1)
     b ~ normal(0, 3, dim = J)
     theta ~ normal(0, s, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   }),
   two_pl = jaba_model({
     a ~ lognormal(0, 1, dim = J)
     b ~ normal(0, 3, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = a[item] * (theta[person] - b[item]), observed = TRUE)
+    y ~ bernoulli(logit = a[item] * (theta[person] - b[item])) |> manifest()
   }),
   covariate = jaba_model({
     be ~ normal(0, 1)
     s ~ half_normal(1)
     b ~ normal(0, 3, dim = J)
     theta ~ normal(be * x, s, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   }),
   one_item = jaba_model({
     m ~ normal(0, 1)
     b ~ normal(0, 3, dim = J) |> fix(one)
     theta ~ normal(m, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   }),
   moderated = jaba_model({
     s1 ~ normal(0, 1)
     a ~ lognormal(0, 1, dim = J)
     b ~ normal(0, 3, dim = J)
     theta ~ normal(0, exp(s1 * x), dim = N)
-    y ~ bernoulli(logit = a[item] * (theta[person] - b[item]), observed = TRUE)
+    y ~ bernoulli(logit = a[item] * (theta[person] - b[item])) |> manifest()
   }),
   lltm = jaba_model({
     m ~ normal(0, 1)
     h ~ normal(0, 1, dim = 2)
     theta ~ normal(m, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - h[1] * q1[item] - h[2] * q2[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - h[1] * q1[item] - h[2] * q2[item]) |> manifest()
   }),
   graded = jaba_model({
     kap ~ normal(0, 3, dim = c(J, 2)) |> ordered()
     theta ~ normal(0, 1, dim = N)
-    score ~ ordered_logistic(theta[person], kap[item, ], observed = TRUE)
+    score ~ ordered_logistic(theta[person], kap[item, ]) |> manifest()
   })
 )
 
@@ -80,14 +80,14 @@ free <- list(
     mb ~ normal(0, 1)
     b ~ normal(mb, 1, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = mu + theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = mu + theta[person] - b[item]) |> manifest()
   }),
   named_line = jaba_model({
     mu ~ normal(0, 1)
     b ~ normal(0, 1, dim = J)
     theta ~ normal(0, 1, dim = N)
     eta <- mu + theta[person] - b[item]
-    y ~ bernoulli(logit = eta, observed = TRUE)
+    y ~ bernoulli(logit = eta) |> manifest()
   }),
   two_pl = jaba_model({
     m ~ normal(0, 1)
@@ -95,7 +95,7 @@ free <- list(
     a ~ lognormal(0, 1, dim = J)
     b ~ normal(0, 3, dim = J)
     theta ~ normal(m, s, dim = N)
-    y ~ bernoulli(logit = a[item] * (theta[person] - b[item]), observed = TRUE)
+    y ~ bernoulli(logit = a[item] * (theta[person] - b[item])) |> manifest()
   }),
   two_pl_line = jaba_model({
     m ~ normal(0, 1)
@@ -104,13 +104,13 @@ free <- list(
     b ~ normal(0, 3, dim = J)
     theta ~ normal(m, s, dim = N)
     eta <- a[item] * (theta[person] - b[item])
-    y ~ bernoulli(logit = eta, observed = TRUE)
+    y ~ bernoulli(logit = eta) |> manifest()
   }),
   groups = jaba_model({
     m ~ normal(0, 1, dim = 2)
     b ~ normal(0, 3, dim = J)
     theta ~ normal(m[group], 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   }),
   moderated = jaba_model({
     s0 ~ normal(0, 1)
@@ -118,14 +118,14 @@ free <- list(
     a ~ lognormal(0, 1, dim = J)
     b ~ normal(0, 3, dim = J)
     theta ~ normal(0, exp(s0 + s1 * x), dim = N)
-    y ~ bernoulli(logit = a[item] * (theta[person] - b[item]), observed = TRUE)
+    y ~ bernoulli(logit = a[item] * (theta[person] - b[item])) |> manifest()
   }),
   # m cancels in every line and is still not fixed
   cancels = jaba_model({
     m ~ normal(0, 1)
     b ~ normal(0, 3, dim = J)
     theta ~ normal(m, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - mean(theta) - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - mean(theta) - b[item]) |> manifest()
   })
 )
 
@@ -162,14 +162,14 @@ test_that("centring on its own line runs, centring inside a line stops", {
     b0 ~ normal(0, 3, dim = J)
     b <- b0 - mean(b0)
     theta ~ normal(m, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   })
   expect_message(suppressMessages(ml(named), classes = "none"), "`b0` is not fixed, only `b` is", fixed = TRUE)
   inside <- jaba_model({
     m ~ normal(0, 1)
     b ~ normal(0, 3, dim = J)
     theta ~ normal(m, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - (b[item] - mean(b)), observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - (b[item] - mean(b))) |> manifest()
   })
   expect_match(says(suppressMessages(ml(inside))), "write the centring on its own line", fixed = TRUE)
 })
@@ -178,7 +178,7 @@ test_that("a line that cannot be read gives a warning and the fit goes on", {
   mixed <- jaba_model({
     b ~ normal(0, 3, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ mixture(c(0.1, 0.9), bernoulli(p = 0.5), bernoulli(logit = theta[person] - b[item]), observed = TRUE)
+    y ~ mixture(c(0.1, 0.9), bernoulli(p = 0.5), bernoulli(logit = theta[person] - b[item])) |> manifest()
   })
   expect_identical(origin(mixed)$status, "not read")
   expect_warning(suppressMessages(ml(mixed)), "Origin not checked: the line for `y` cannot be read", fixed = TRUE)
@@ -211,22 +211,22 @@ test_that("condition_out() stops when the difficulties can move together", {
   one <- jaba_model({
     b ~ normal(0, 3, dim = J) |> fix(one)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   })
   none <- jaba_model({
     b ~ normal(0, 3, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   })
   lltm <- jaba_model({
     h ~ normal(0, 1, dim = 2)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - h[1] * q1[item] - h[2] * q2[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - h[1] * q1[item] - h[2] * q2[item]) |> manifest()
   })
   groups <- jaba_model({
     b ~ normal(0, 3, dim = c(J, 2)) |> fix(which_b)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item, group[person]], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item, group[person]]) |> manifest()
   })
   expect_identical(condition(one), "")
   expect_identical(condition(lltm), "")
@@ -261,7 +261,7 @@ test_that("a check that cannot finish warns and does not stop the model", {
     p23 <- 2 * u23 - 1
     y ~ bernoulli(probit = (l1[item] * a1 + l2[item] * c1) * z1[person] +
       (l1[item] * a2 + l2[item] * c2) * (r12 * z1[person] + sqrt(1 - r12^2) * z2[person]) +
-      (l1[item] * a3 + l2[item] * c3) * (r13 * z1[person] + p23 * sqrt(1 - r13^2) * z2[person] + sqrt((1 - r13^2) * (1 - p23^2)) * z3[person]), observed = TRUE)
+      (l1[item] * a3 + l2[item] * c3) * (r13 * z1[person] + p23 * sqrt(1 - r13^2) * z2[person] + sqrt((1 - r13^2) * (1 - p23^2)) * z3[person])) |> manifest()
   })
   g <- jaba_graph(m, d) |> integrate_out(z1, z2, z3)
   expect_no_error(x <- graph_origin(g))
@@ -271,7 +271,7 @@ test_that("a check that cannot finish warns and does not stop the model", {
     mu ~ normal(0, 5)
     b ~ normal(0, 5, dim = J)
     z1 ~ normal(mu, 1, dim = N)
-    y ~ bernoulli(logit = z1[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = z1[person] - b[item]) |> manifest()
   })
   g <- jaba_graph(loose, d) |> integrate_out(z1)
   expect_identical(graph_origin(g)$status, "not read")
@@ -290,7 +290,7 @@ test_that("group means, regressions, clusters, response times and loglik() give 
     s ~ half_normal(1)
     b ~ normal(0, 2, dim = J)
     theta ~ normal(.(mean), s, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   })))
   expect_identical(says(irt(quote(b0 + be * x)), "theta"), "not fixed")
   expect_identical(says(jaba_model({
@@ -298,14 +298,14 @@ test_that("group means, regressions, clusters, response times and loglik() give 
     g1 ~ normal(0, 1)
     b <- g1 * w
     theta ~ normal(m, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   }), "theta"), "fixed")
   expect_identical(says(jaba_model({
     m ~ normal(0, 1)
     sc ~ half_normal(1)
     u ~ normal(m, sc, dim = 6)
     b ~ normal(0, 2, dim = J)
-    y ~ bernoulli(logit = u[cl[person]] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = u[cl[person]] - b[item]) |> manifest()
   }), "u"), "not fixed")
   speed <- \(sd) eval(bquote(jaba_model({
     la ~ lognormal(0, .5)
@@ -314,14 +314,14 @@ test_that("group means, regressions, clusters, response times and loglik() give 
     st ~ half_normal(1)
     st2 <- st + 0
     tau ~ normal(0, .(sd), dim = N)
-    t ~ normal(be[item] - la * tau[person], s, observed = TRUE)
+    t ~ normal(be[item] - la * tau[person], s) |> manifest()
   })))
   expect_identical(says(speed(quote(st2)), "tau"), "not fixed")
   expect_identical(says(jaba_model({
     m ~ normal(0, 1)
     b ~ normal(0, 2, dim = J)
     theta ~ normal(m, 1, dim = N)
-    y ~ loglik(y * (theta[person] - b[item]) - log1p(exp(theta[person] - b[item])), observed = TRUE)
+    y ~ loglik(y * (theta[person] - b[item]) - log1p(exp(theta[person] - b[item]))) |> manifest()
   }), "theta"), "not read")
   loops <- \(mean, prec, more) length(origin_free(origin_solve(ir_compile(bquote({
     for (r in 1:n) { y[r] ~ dbern(ilogit(a[item[r]] * theta[person[r]] - b[item[r]])) }
@@ -340,7 +340,7 @@ test_that("the check keeps one row of each kind, and all rows where persons are 
   left <- function(theta, eta) length(origin_rows(jaba_graph(eval(bquote(jaba_model({
     m ~ normal(0, 1, dim = 2); a ~ lognormal(0, 0.5, dim = J); b ~ normal(0, 2, dim = J)
     theta ~ .(theta)
-    y ~ bernoulli(logit = .(eta), observed = TRUE)
+    y ~ bernoulli(logit = .(eta)) |> manifest()
   }))), d) |> integrate_out(theta))$data$y)
   line <- quote(a[item] * theta[person] - b[item])
   expect_equal(left(quote(normal(0, 1, dim = N)), line), J)

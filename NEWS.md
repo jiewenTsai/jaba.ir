@@ -1,5 +1,7 @@
 # jaba.graph (development version)
 
+- **`observed = TRUE` is no longer part of the language.** Data are marked with `|> manifest()` only: `y ~ bernoulli(logit = eta) |> manifest()`.
+  The old argument stops with the statement rewritten. `observed = FALSE` stops too: a statement without `|> manifest()` is not data.
 - `variational()` takes any smooth model. The predictor may be any smooth expression of the latent variables (`theta^2`, `theta1 * theta2`,
   `asinh(theta)`, splines, products of probabilities). The outcome may be any distribution of the language, one of
   `register_distribution()`, `loglik()`, `mixture()`, or an answer with `censor()`. The latent variable may have any prior over the whole line, such as `student_t()`,

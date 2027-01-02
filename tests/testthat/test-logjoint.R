@@ -47,11 +47,9 @@ test_that("every scalar distribution of the language has the density of its defi
     list(quote(normal(0, 1, lower = 1)), 0.5, -Inf)
   )
   for (cs in cases) {
-    code <- cs[[1]]
-    code$observed <- TRUE
     m <- eval(substitute(jaba_model({
-      y ~ D
-    }), list(D = code)))
+      y ~ D |> manifest()
+    }), list(D = cs[[1]])))
     expect_equal(ir_logjoint(build(m, list(y = cs[[2]])), list()), cs[[3]], tolerance = 1e-7, info = deparse1(cs[[1]]))
   }
   # Every distribution of the language is in the table
@@ -63,10 +61,10 @@ test_that("every scalar distribution of the language has the density of its defi
 test_that("category, vector and matrix distributions match hand-written densities", {
   cut <- c(-1, 0.2, 1.5)
   expect_equal(ir_logjoint(build(jaba_model({
-    y ~ ordered_logistic(e, cp, 2, observed = TRUE)
-    w ~ ordered_probit(e, cp, observed = TRUE)
-    z ~ partial_credit(e, cp, disc = 1.3, observed = TRUE)
-    q ~ categorical(p = pr, observed = TRUE)
+    y ~ ordered_logistic(e, cp, 2) |> manifest()
+    w ~ ordered_probit(e, cp) |> manifest()
+    z ~ partial_credit(e, cp, disc = 1.3) |> manifest()
+    q ~ categorical(p = pr) |> manifest()
   }), list(y = c(1L, 4L), w = c(2L, 3L), z = c(1L, 3L), q = 2L, e = 0.4, cp = cut, pr = c(1, 3, 4))), list()),
   {
     Fl <- c(0, plogis((cut - 0.4) / 2), 1)
@@ -82,9 +80,9 @@ test_that("category, vector and matrix distributions match hand-written densitie
     P ~ dirichlet(al)
     V ~ inv_wishart(5, S)
     W ~ wishart(5, S)
-    x ~ multi_normal(m0, cov = V, observed = TRUE)
-    u ~ multi_normal(m0, prec = W, observed = TRUE)
-    k ~ categorical(p = P, observed = TRUE)
+    x ~ multi_normal(m0, cov = V) |> manifest()
+    u ~ multi_normal(m0, prec = W) |> manifest()
+    k ~ categorical(p = P) |> manifest()
   }), list(x = x, u = x, k = 2L, al = c(1, 2, 3), S = S, m0 = c(0, 0.1))), list(P = P, V = V, W = V), by = "row")
   r <- x - c(0, 0.1)
   mvn <- function(S) -log(2 * pi) - 0.5 * log(det(S)) - 0.5 * drop(t(r) %*% solve(S) %*% r)
@@ -100,7 +98,7 @@ test_that("series, chains, mixtures, loglik and censoring follow the model", {
   ts <- build(jaba_model({
     a ~ ar1(0.6, 0.5, dim = 4)
     r ~ random_walk(0.7, 2, dim = 4)
-    y ~ normal(a + r, 1, observed = TRUE)
+    y ~ normal(a + r, 1) |> manifest()
   }), list(y = c(0.1, 0.4, -0.2, 0.3)))
   a <- c(0.2, -0.1, 0.4, 0.3)
   r <- c(1, 1.2, 0.4, 0.9)
@@ -112,7 +110,7 @@ test_that("series, chains, mixtures, loglik and censoring follow the model", {
   mk <- build(jaba_model({
     z ~ markov(init = p0, trans = P, dim = 3) |> enumerate()
     mu ~ normal(0, 1, dim = 2)
-    y ~ normal(mu[z], 1, observed = TRUE)
+    y ~ normal(mu[z], 1) |> manifest()
   }), list(y = c(0.1, 0.4, -0.2), p0 = c(0.4, 0.6), P = P))
   mu <- c(-1, 1)
   expect_equal(ir_logjoint(mk, list(z = c(2, 2, 1), mu = mu)),
@@ -121,9 +119,9 @@ test_that("series, chains, mixtures, loglik and censoring follow the model", {
   mix <- build(jaba_model({
     w ~ dirichlet(rep(1, 3))
     m ~ normal(0, 1)
-    y ~ mixture(w, normal(m, 1), normal(3, 1), student_t(4, 0, 2), observed = TRUE)
-    v ~ loglik(-0.5 * (v - m)^2, observed = TRUE)
-    q ~ mixture(0.3, poisson(2), poisson(log = m), observed = TRUE)
+    y ~ mixture(w, normal(m, 1), normal(3, 1), student_t(4, 0, 2)) |> manifest()
+    v ~ loglik(-0.5 * (v - m)^2) |> manifest()
+    q ~ mixture(0.3, poisson(2), poisson(log = m)) |> manifest()
   }), list(y = y, v = c(1, 2), q = c(0L, 3L)))
   w <- c(0.2, 0.5, 0.3)
   expect_equal(ir_logjoint(mix, list(w = w, m = 0.4)), log(2) + dnorm(0.4, log = TRUE) +
@@ -131,7 +129,7 @@ test_that("series, chains, mixtures, loglik and censoring follow the model", {
     sum(log(0.3 * dpois(c(0, 3), 2) + 0.7 * dpois(c(0, 3), exp(0.4)))))
   cens <- build(jaba_model({
     m ~ normal(0, 1)
-    y ~ normal(m, 2, observed = TRUE) |> censor(lower = 0, upper = 3)
+    y ~ normal(m, 2) |> manifest() |> censor(lower = 0, upper = 3)
   }), list(y = y))
   expect_equal(ir_logjoint(cens, list(m = 0.4)), dnorm(0.4, log = TRUE) + sum(dnorm(y[1:2], 0.4, 2, log = TRUE)) +
     pnorm(0, 0.4, 2, log.p = TRUE) + pnorm(3, 0.4, 2, lower.tail = FALSE, log.p = TRUE))
@@ -142,7 +140,7 @@ test_that("ir_logjoint() stops for what it cannot evaluate", {
     b ~ normal(0, 1)
     s ~ half_normal(1)
     mu <- b * x
-    y ~ normal(mu, s, observed = TRUE)
+    y ~ normal(mu, s) |> manifest()
   })
   ir <- build(m, list(x = 1:3, y = c(1, 2, 3)))
   v <- list(b = 1, s = 0.5)
@@ -156,7 +154,7 @@ test_that("ir_logjoint() stops for what it cannot evaluate", {
   expect_equal(sum(tab$logdens), ir_logjoint(ir, v))
   register_distribution("t_mine", "a", log_prob = \(x, a) dnorm(x, a, 2, log = TRUE))
   ir2 <- build(jaba_model({
-    y ~ t_mine(1, observed = TRUE)
+    y ~ t_mine(1) |> manifest()
   }), list(y = 1))
   expect_equal(ir_logjoint(ir2, list()), dnorm(1, 1, 2, log = TRUE))
   # Missing responses do not count, but they need values when another statement reads them

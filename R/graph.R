@@ -6,7 +6,7 @@
 # Each statement records which nodes it reads and with which index columns. Row-level things (size, IR) are computed only
 # when needed; they are kept in cache and can be thrown away.
 #   node: name (name of the left-hand side), lhs (expression of the left-hand side), op ("~" or "<-"), rhs (right-hand
-#         side, without dim, observed and algorithm markers),
+#         side, without dim, manifest() and algorithm markers),
 #         dist, observed, mark (algorithm marker of the old notation), reads (the nodes it reads, see graph_reads())
 
 #' Build the graph of a model and its data
@@ -23,7 +23,7 @@
 #' rasch <- jaba_model({
 #'   b ~ normal(0, 3, dim = J)
 #'   theta ~ normal(0, 1, dim = N)
-#'   y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+#'   y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
 #' })
 #' d <- list(y = c(1, 0, 1, 1), person = c(1, 1, 2, 2), item = c(1, 2, 1, 2), N = 2, J = 2)
 #' g <- jaba_graph(rasch, d)
@@ -80,7 +80,7 @@ graph_check_lengths <- function(g) {
   })
 }
 
-# One statement. The expression stays as the user wrote it; only dim, observed and the algorithm markers are taken out
+# One statement. The expression stays as the user wrote it; only dim, manifest() and the algorithm markers are taken out
 # (they are recorded separately)
 graph_node <- function(s) {
   parsed <- dsl_statement(s)
@@ -95,7 +95,7 @@ graph_node <- function(s) {
         e[[2L]] <- strip(e[[2L]])
         return(e)
       }
-      drop <- (names(e) %||% rep("", length(e))) %in% c("dim", "observed")
+      drop <- (names(e) %||% rep("", length(e))) %in% "dim"
       if (any(drop)) e <- e[!drop]
     }
     e

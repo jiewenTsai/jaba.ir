@@ -26,7 +26,7 @@ dsl_translate(
 \item{data}{Named list or data.frame of data and constants.}
 \item{coords}{Optional named list of coordinate vectors (e.g. \code{list(person = 1:N, item = paste0("I", 1:J))}).}
 \item{inference}{Optional named list overriding latent-variable inference strategies without editing \code{model}.}
-\item{strict}{Logical; when \code{TRUE} (default), enforces explicit \code{observed = TRUE}, closed lexical scope, canonical R link functions, \code{|> ordered()} on free cutpoints (an expression that increases, like \code{k[item, ] - theta[person]}, is accepted), and disallows legacy aliases.}
+\item{strict}{Logical; when \code{TRUE} (default), enforces explicit \code{|> manifest()}, closed lexical scope, canonical R link functions, \code{|> ordered()} on free cutpoints (an expression that increases, like \code{k[item, ] - theta[person]}, is accepted), and disallows legacy aliases.}
 }
 \section{Inference rules}{
 A latent variable takes its rule from a pipe after its declaration:
@@ -144,7 +144,7 @@ are empty lists.
 m <- jaba_model({
   tau ~ half_normal(1)
   u ~ normal(0, tau, dim = J) |> fix(known)
-  y ~ normal(u[g], 1, observed = TRUE)
+  y ~ normal(u[g], 1) |> manifest()
 })
 d <- list(J = 3, known = c(0, 0, NA), g = c(1, 2, 3, 3), y = c(0.2, -0.1, 1.3, 0.8))
 tr <- dsl_translate(m, d)

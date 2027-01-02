@@ -7,7 +7,7 @@ full <- function(N = 20, J = 6, ...) {
 rasch <- jaba_model({
   b ~ normal(0, 3, dim = J)
   theta ~ normal(0, 1, dim = N) |> quadrature()
-  y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+  y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
 })
 
 test_that("the short tree shows every statement as written", {
@@ -30,8 +30,8 @@ test_that("one tree per observed variable, and a node is written out once", {
     theta ~ normal(0, 1, dim = N)
     b ~ normal(0, 1, dim = J)
     al <- exp(b)
-    y ~ bernoulli(logit = theta[person] - al[item], observed = TRUE)
-    v ~ normal(theta[person], 1, observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - al[item]) |> manifest()
+    v ~ normal(theta[person], 1) |> manifest()
   })
   tree <- graph_tree(jaba_graph(m, full(v = rep(0, 120))), width = 100)
   expect_equal(sum(!grepl("^[ \u2502\u251c\u2514]", tree)), 2L)
@@ -46,7 +46,7 @@ test_that("a variable used as an index is a branch, and long formulas are not cu
     z ~ categorical(w, dim = N) |> enumerate()
     b ~ normal(0, 1, dim = c(J, 2))
     theta ~ normal(0, 1, dim = N) |> quadrature()
-    y ~ bernoulli(logit = theta[person] - b[item, z[person]], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item, z[person]]) |> manifest()
   })
   g <- jaba_graph(m, full())
   expect_true(any(grepl("z ~ categorical(w)", graph_tree(g), fixed = TRUE)))
@@ -66,12 +66,12 @@ test_that("missing answers are counted, mistakes stop", {
   d$y[1:3] <- NA
   m <- jaba_model({
     theta ~ normal(0, 1, dim = N)
-    y ~ normal(theta[person], 1, observed = TRUE)
+    y ~ normal(theta[person], 1) |> manifest()
   })
   expect_match(graph_tree(jaba_graph(m, d))[1L], "[120 values, 117 observed]", fixed = TRUE)
   typo <- jaba_model({
     theta ~ normal(0, 1, dim = N)
-    y ~ normal(theta[persn], 1, observed = TRUE)
+    y ~ normal(theta[persn], 1) |> manifest()
   })
   expect_error(jaba_graph(typo, d), "persn")
   expect_error(jaba_graph(1, d), "jaba_model")
@@ -87,7 +87,7 @@ test_that("nothing declared yet: every variable that is read by an index column"
   reg <- jaba_model({
     beta ~ normal(0, 5, dim = 2)
     s ~ half_normal(1)
-    y ~ normal(beta[1] + beta[2] * x, s, observed = TRUE)
+    y ~ normal(beta[1] + beta[2] * x, s) |> manifest()
   })
   expect_equal(listed(reg, list(y = rnorm(5), x = 1:5)), character())
 })
@@ -99,7 +99,7 @@ test_that("an unknown scale counts, inside or outside the prior", {
     sr ~ half_normal(1)
     r ~ normal(0, sr, dim = R)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item] - r[rater], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item] - r[rater]) |> manifest()
   })
   outside <- jaba_model({
     b ~ normal(0, 2, dim = J)
@@ -107,7 +107,7 @@ test_that("an unknown scale counts, inside or outside the prior", {
     r ~ normal(0, 1, dim = R)
     rr <- sr * r
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item] - rr[rater], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item] - rr[rater]) |> manifest()
   })
   with_slope <- jaba_model({
     a ~ lognormal(0, .5, dim = J)
@@ -115,7 +115,7 @@ test_that("an unknown scale counts, inside or outside the prior", {
     sr ~ half_normal(1)
     r ~ normal(0, 1, dim = R)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = a[item] * (theta[person] - sr * r[rater]) - b[item], observed = TRUE)
+    y ~ bernoulli(logit = a[item] * (theta[person] - sr * r[rater]) - b[item]) |> manifest()
   })
   for (m in list(inside, outside, with_slope)) expect_equal(listed(m, d, "theta"), "r")
   # The 1PL with one parameter: a is the unit of theta, not the scale of b
@@ -123,7 +123,7 @@ test_that("an unknown scale counts, inside or outside the prior", {
     a ~ lognormal(0, .5)
     b ~ normal(0, 2, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = a * (theta[person] - b[item]), observed = TRUE)
+    y ~ bernoulli(logit = a * (theta[person] - b[item])) |> manifest()
   })
   expect_equal(listed(one, d, "theta"), character())
 })
@@ -134,7 +134,7 @@ test_that("variables of the same person, and discrete ones", {
     b ~ normal(0, 2, dim = J)
     u ~ normal(0, 1, dim = c(N, K))
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] + u[person, testlet] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] + u[person, testlet] - b[item]) |> manifest()
   })
   expect_equal(listed(m, d, "theta"), "u")
   expect_equal(listed(m, d, c("theta", "u")), character())
@@ -143,7 +143,7 @@ test_that("variables of the same person, and discrete ones", {
     z ~ categorical(w, dim = N)
     b ~ normal(0, 1, dim = c(J, 2))
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item, z[person]], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item, z[person]]) |> manifest()
   })
   expect_equal(listed(mix, d, "theta"), "z")
   expect_equal(listed(mix, d, "z"), "theta")
@@ -152,7 +152,7 @@ test_that("variables of the same person, and discrete ones", {
     cut ~ normal(0, 1, dim = K)
     g ~ normal(0, 1, dim = N)
     al ~ normal(g, 1, dim = N)
-    y ~ bernoulli(logit = al[person] - cut[testlet], observed = TRUE)
+    y ~ bernoulli(logit = al[person] - cut[testlet]) |> manifest()
   })
   expect_equal(listed(higher, d, "al"), "g")
 })
@@ -169,7 +169,7 @@ test_that("plates, factors and groups come from the index columns", {
     g1 ~ normal(0, 1)
     theta ~ normal(0, 1, dim = N)
     eta <- a[item] * theta[person] - b[item]
-    y ~ bernoulli(logit = eta - (r[r1] + r[r2]) / 2 + g1 * time, observed = TRUE)
+    y ~ bernoulli(logit = eta - (r[r1] + r[r2]) / 2 + g1 * time) |> manifest()
   })
   g <- jaba_graph(m, d)
   expect_equal(ir_groups(6L, c(1, 3, 6), c(2, 4, 3)), c(1L, 1L, 3L, 3L, 5L, 3L))

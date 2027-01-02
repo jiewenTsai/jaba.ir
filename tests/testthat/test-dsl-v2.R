@@ -7,11 +7,11 @@ test_that("Knife 1: composable pipes work in arbitrary order and reject duplicat
 
   m1 <- jaba_model({
     a ~ normal(0, 5, dim = J) |> fix(c(1, NA)) |> cut(se = "md", from = y[cohort == 1])
-    y ~ bernoulli(logit = a[item], observed = TRUE)
+    y ~ bernoulli(logit = a[item]) |> manifest()
   })
   m2 <- jaba_model({
     a ~ normal(0, 5, dim = J) |> cut(se = "md", from = y[cohort == 1]) |> fix(c(1, NA))
-    y ~ bernoulli(logit = a[item], observed = TRUE)
+    y ~ bernoulli(logit = a[item]) |> manifest()
   })
   # |> cut() is no longer part of a model: it stops, wherever it stands, and names cut_from()
   expect_error(dsl_translate(m1, dat), "jaba_graph(model, data) |> cut_from(a, y)", fixed = TRUE)
@@ -21,14 +21,14 @@ test_that("Knife 1: composable pipes work in arbitrary order and reject duplicat
   # Duplicate modifier rejected
   m_dup <- jaba_model({
     a ~ normal(0, 5, dim = J) |> fix(c(1, NA)) |> fix(c(1, NA))
-    y ~ bernoulli(logit = a[item], observed = TRUE)
+    y ~ bernoulli(logit = a[item]) |> manifest()
   })
   expect_error(dsl_translate(m_dup, dat), "repeats")
 
   # Conflict: method + fix rejected
   m_conf <- jaba_model({
     a ~ normal(0, 5, dim = J) |> fix(c(1, NA)) |> quadrature()
-    y ~ bernoulli(logit = a[item], observed = TRUE)
+    y ~ bernoulli(logit = a[item]) |> manifest()
   })
   expect_error(dsl_translate(m_conf, dat), "cannot combine integration")
 
@@ -39,7 +39,7 @@ test_that("Knife 1: strict mode rejects integrate(), legacy link aliases, and ba
 
   m_int <- jaba_model({
     theta ~ normal(0, 1, dim = N) |> integrate(n_points = 11)
-    y ~ bernoulli(logit = theta[person], observed = TRUE)
+    y ~ bernoulli(logit = theta[person]) |> manifest()
   })
   expect_error(dsl_translate(m_int, dat), "integrate\\(\\)` is removed")
   tr_int_leg <- dsl_translate(m_int, dat, strict = FALSE)
@@ -49,7 +49,7 @@ test_that("Knife 1: strict mode rejects integrate(), legacy link aliases, and ba
   m_link_bad <- jaba_model({
     mu ~ normal(0, 1)
     p <- inv_logit(mu)
-    y ~ bernoulli(p = p, observed = TRUE)
+    y ~ bernoulli(p = p) |> manifest()
   })
   expect_error(dsl_translate(m_link_bad, dat), "plogis\\(\\)")
   tr_link_leg <- dsl_translate(m_link_bad, dat, strict = FALSE)
@@ -58,7 +58,7 @@ test_that("Knife 1: strict mode rejects integrate(), legacy link aliases, and ba
   m_link_ok <- jaba_model({
     mu ~ normal(0, 1)
     p <- plogis(mu)
-    y ~ bernoulli(p = p, observed = TRUE)
+    y ~ bernoulli(p = p) |> manifest()
   })
   tr_link_ok <- dsl_translate(m_link_ok, dat)
   expect_true(grepl("ilogit", deparse1(tr_link_ok$code)))
@@ -82,7 +82,7 @@ test_that("Knife 1: strict mode rejects integrate(), legacy link aliases, and ba
   expect_silent(dsl_translate(m_bare_mix, dat_m, strict = FALSE))
 })
 
-test_that("Knife 1: general K >= 3 single-outcome and multi-outcome c(y, rt) ~ mixture(..., observed = TRUE) lowers cleanly", {
+test_that("Knife 1: general K >= 3 single-outcome and multi-outcome c(y, rt) ~ mixture(...) |> manifest() lowers cleanly", {
   dat <- list(
     y = c(-2.0, 0.1, 2.5, -1.8, 0.2, 2.2),
     rt = c(1.5, 1.0, 0.5, 1.4, 0.9, 0.6),
@@ -92,7 +92,7 @@ test_that("Knife 1: general K >= 3 single-outcome and multi-outcome c(y, rt) ~ m
   m3_single <- jaba_model({
     w ~ dirichlet(alpha)
     mu ~ normal(0, 3, dim = 3)
-    y ~ mixture(w, normal(mu[1], 1), normal(mu[2], 1), normal(mu[3], 1), observed = TRUE)
+    y ~ mixture(w, normal(mu[1], 1), normal(mu[2], 1), normal(mu[3], 1)) |> manifest()
   })
   tr_s <- dsl_translate(m3_single, dat)
   expect_true(grepl("log_mix_k", deparse1(tr_s$code)))
@@ -108,9 +108,7 @@ test_that("Knife 1: general K >= 3 single-outcome and multi-outcome c(y, rt) ~ m
       w,
       { y ~ normal(mu_y[1], 1); rt ~ normal(mu_rt[1], 0.5) },
       { y ~ normal(mu_y[2], 1); rt ~ normal(mu_rt[2], 0.5) },
-      { y ~ normal(mu_y[3], 1); rt ~ normal(mu_rt[3], 0.5) },
-      observed = TRUE
-    )
+      { y ~ normal(mu_y[3], 1); rt ~ normal(mu_rt[3], 0.5) }) |> manifest()
   })
   tr_j <- dsl_translate(m3_joint, dat)
   expect_true(grepl("log_mix_k", deparse1(tr_j$code)))
@@ -123,9 +121,7 @@ test_that("Knife 1: general K >= 3 single-outcome and multi-outcome c(y, rt) ~ m
       w,
       { y ~ normal(mu_y[1], 1) },
       { y ~ normal(mu_y[2], 1); rt ~ normal(1, 0.5) },
-      { y ~ normal(mu_y[3], 1); rt ~ normal(1, 0.5) },
-      observed = TRUE
-    )
+      { y ~ normal(mu_y[3], 1); rt ~ normal(1, 0.5) }) |> manifest()
   })
   expect_error(dsl_translate(m3_bad, dat), "does not match LHS")
 
@@ -150,7 +146,7 @@ test_that("Knife 2: |> ordered() transform round-trips with exact Jacobian and s
   m_unord <- jaba_model({
     cut ~ normal(0, 5, dim = c(J, K))
     theta ~ normal(0, 1, dim = N) |> quadrature()
-    y ~ ordered_logistic(theta[person], cut[item, ], observed = TRUE)
+    y ~ ordered_logistic(theta[person], cut[item, ]) |> manifest()
   })
   expect_error(dsl_translate(m_unord, dat), "must be constrained with `\\|> ordered\\(\\)`")
 
@@ -158,7 +154,7 @@ test_that("Knife 2: |> ordered() transform round-trips with exact Jacobian and s
   m_ord <- jaba_model({
     cut ~ normal(0, 5, dim = c(J, K)) |> ordered()
     theta ~ normal(0, 1, dim = N) |> quadrature()
-    y ~ ordered_logistic(theta[person], cut[item, ], observed = TRUE)
+    y ~ ordered_logistic(theta[person], cut[item, ]) |> manifest()
   })
   tr <- dsl_translate(m_ord, dat)
   expect_identical(tr$ordered$cut$axis, 2L)
@@ -190,7 +186,7 @@ test_that("Knife 2: |> tie(map) and |> fix() lower to single free param per grou
   m_mg <- jaba_model({
     lam ~ normal(1, 2, dim = c(J, G)) |> fix(fix_mat) |> tie(tie_mat)
     theta ~ normal(0, 1, dim = N) |> quadrature()
-    y ~ normal(lam[item, group] * theta[person], 1, observed = TRUE)
+    y ~ normal(lam[item, group] * theta[person], 1) |> manifest()
   })
   tr <- dsl_translate(m_mg, dat)
   expect_identical(tr$tie$lam$free_var, "lam_free")
@@ -226,7 +222,7 @@ test_that("Knife 2: multi_normal(mu, sd = s, corr = R) connects lkj_corr() and c
   m_lkj <- jaba_model({
     s ~ half_normal(2, dim = K)
     R ~ lkj_corr(2, dim = K)
-    Y ~ multi_normal(mu0, sd = s, corr = R, observed = TRUE)
+    Y ~ multi_normal(mu0, sd = s, corr = R) |> manifest()
   })
   tr <- dsl_translate(m_lkj, dat)
   ir_data <- utils::modifyList(dat, c(tr$constants, tr$data))
@@ -243,36 +239,36 @@ test_that("Knife 2: multi_normal(mu, sd = s, corr = R) connects lkj_corr() and c
   # Providing sd without corr fails fast
   m_bad_mn <- jaba_model({
     s ~ half_normal(2, dim = K)
-    Y ~ multi_normal(mu0, sd = s, observed = TRUE)
+    Y ~ multi_normal(mu0, sd = s) |> manifest()
   })
   expect_error(dsl_translate(m_bad_mn, dat), "`Y`: multi_normal() with sd = needs corr = too", fixed = TRUE)
 })
 
 # ==============================================================================
-# Knife 3: observed = TRUE, Closed Lexical Scope, Named Dims & coords
+# Knife 3: |> manifest(), Closed Lexical Scope, Named Dims & coords
 # ==============================================================================
 
-test_that("Knife 3: strict mode enforces explicit observed = TRUE and fails fast on missing data", {
+test_that("Knife 3: strict mode enforces explicit |> manifest() and fails fast on missing data", {
   dat <- list(y = c(0.1, 0.2, 0.3))
 
   m_missing_obs_flag <- jaba_model({
     mu ~ normal(0, 5)
     y ~ normal(mu, 1)
   })
-  expect_error(dsl_translate(m_missing_obs_flag, dat), "observed = TRUE")
+  expect_error(dsl_translate(m_missing_obs_flag, dat), "`y` is in `data`; mark observed statements explicitly with `|> manifest()` (or use strict = FALSE", fixed = TRUE)
   expect_silent(dsl_translate(m_missing_obs_flag, dat, strict = FALSE))
 
   m_typo_data <- jaba_model({
     mu ~ normal(0, 5)
-    y_typo ~ normal(mu, 1, observed = TRUE)
+    y_typo ~ normal(mu, 1) |> manifest()
   })
   expect_error(dsl_translate(m_typo_data, dat), "not in `data`")
 
-  # Partially observed latent variable with NA + quadrature is allowed without observed = TRUE
+  # Partially observed latent variable with NA + quadrature is allowed without |> manifest()
   dat_part <- list(theta = c(0.0, NA_real_, NA_real_), y = c(1L, 0L, 1L), person = 1:3)
   m_part <- jaba_model({
     theta ~ normal(0, 1, dim = 3) |> quadrature()
-    y ~ bernoulli(logit = theta[person], observed = TRUE)
+    y ~ bernoulli(logit = theta[person]) |> manifest()
   })
   expect_silent(dsl_translate(m_part, dat_part))
 })
@@ -281,7 +277,7 @@ test_that("Knife 3: strict mode closes lexical scope (no .GlobalEnv leakage)", {
   leaked_N <- 4L
   m_leak <- jaba_model({
     b ~ normal(0, 2, dim = leaked_N)
-    y ~ normal(b[item], 1, observed = TRUE)
+    y ~ normal(b[item], 1) |> manifest()
   })
   dat <- list(y = c(0.1, -0.1, 0.2, -0.2), item = 1:4)
   expect_error(dsl_translate(m_leak, dat), "reads only its data")
@@ -298,7 +294,7 @@ test_that("Knife 3: named dims & coords disambiguate square N == J broadcasting 
     mu_p ~ normal(0, 1, dim = "person")
     mu_i ~ normal(0, 1, dim = "item")
     eta_mat ~ normal(mu_p + mu_i, 1, dim = c("person", "item"))
-    y ~ normal(eta_mat[person, item], 1, observed = TRUE)
+    y ~ normal(eta_mat[person, item], 1) |> manifest()
   })
   tr <- dsl_translate(m_named, dat, coords = coords)
   expect_identical(tr$dim_names$eta_mat, c("person", "item"))
@@ -309,14 +305,14 @@ test_that("Knife 3: named dims & coords disambiguate square N == J broadcasting 
   m_mismatch <- jaba_model({
     mu_s ~ normal(0, 1, dim = "school")
     eta_mat ~ normal(mu_s, 1, dim = c("person", "item"))
-    y ~ normal(eta_mat[person, item], 1, observed = TRUE)
+    y ~ normal(eta_mat[person, item], 1) |> manifest()
   })
   expect_error(dsl_translate(m_mismatch, dat, coords = coords), "axis `school`")
 
   # Named numeric dim validated against coords length
   m_len_conflict <- jaba_model({
     b ~ normal(0, 1, dim = c(item = 6L))
-    y ~ normal(b[item], 1, observed = TRUE)
+    y ~ normal(b[item], 1) |> manifest()
   })
   expect_error(dsl_translate(m_len_conflict, dat, coords = coords), "conflicts with length\\(coords\\$item\\)")
 })
@@ -342,7 +338,7 @@ test_that("Knife 4: 3D multi-group GRM cut[item, , group] with ordered(axis = 2)
   m_3d <- jaba_model({
     cut ~ normal(0, 5, dim = c("item", "step", "group")) |> ordered(axis = "step") |> tie(tie_3d)
     theta ~ normal(0, 1, dim = "person") |> quadrature()
-    y ~ ordered_logistic(theta[person], cut[item, , group], observed = TRUE)
+    y ~ ordered_logistic(theta[person], cut[item, , group]) |> manifest()
   })
   tr <- dsl_translate(m_3d, dat, coords = coords)
   # 2 invariant items * 2 steps + 1 non-invariant item * 2 steps * 2 groups = 8 free params (4 ordered blocks of length 2)
@@ -376,7 +372,7 @@ test_that("Knife 4: multi-variable enumerate() (Multilevel LCA) plans mz_list cl
     logit_p ~ normal(0, 2, dim = c(J, 2))
     z_school ~ categorical(p = w_s, dim = S) |> enumerate()
     z_person ~ categorical(p = w_p[z_school[school], ], dim = N) |> enumerate()
-    y ~ bernoulli(logit = logit_p[item, z_person[person]], observed = TRUE)
+    y ~ bernoulli(logit = logit_p[item, z_person[person]]) |> manifest()
   })
   tr <- dsl_translate(m_mlca, dat)
   expect_identical(tr$latent$sum, c("z_school", "z_person"))
@@ -399,7 +395,7 @@ test_that("Knife 4: first-order discrete markov(init, trans, dim = c(N, T)) |> e
     P ~ dirichlet(alpha, dim = K)
     eta ~ normal(0, 2, dim = c(J, K))
     z ~ markov(init = pi0, trans = P, dim = c(N, T_len)) |> enumerate()
-    y ~ bernoulli(logit = eta[item, z[person, time]], observed = TRUE)
+    y ~ bernoulli(logit = eta[item, z[person, time]]) |> manifest()
   })
   tr <- dsl_translate(m_lta, dat)
   expect_identical(tr$latent$sum, "z")
@@ -426,7 +422,7 @@ test_that("Knife 5: |> latent() decouples model specification from inference str
   m_base <- jaba_model({
     b ~ normal(0, 2, dim = J)
     theta ~ normal(0, 1, dim = N) |> latent()
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   })
 
   # Default |> latent() places theta in latent$auto
@@ -466,7 +462,7 @@ test_that("Edge cases: tie() then cut(), group-varying multi_normal(sd, corr), 3
   dat_tc <- list(y = c(1L, 0L, 1L, 0L), item = c(1L, 2L, 3L, 4L), J = 4L)
   m_tc <- jaba_model({
     a ~ normal(0, 2, dim = J) |> tie(c(1, 1, 2, 2)) |> cut(se = "sandwich")
-    y ~ bernoulli(logit = a[item], observed = TRUE)
+    y ~ bernoulli(logit = a[item]) |> manifest()
   })
   expect_error(dsl_translate(m_tc, dat_tc), "cut_from(a, y)", fixed = TRUE)
 
@@ -480,7 +476,7 @@ test_that("Edge cases: tie() then cut(), group-varying multi_normal(sd, corr), 3
   m_gv <- jaba_model({
     s ~ half_normal(2, dim = c(G, K))
     R ~ lkj_corr(2, dim = K)
-    Y ~ multi_normal(mu0, sd = s[group, ], corr = R, observed = TRUE)
+    Y ~ multi_normal(mu0, sd = s[group, ], corr = R) |> manifest()
   })
   tr_gv <- dsl_translate(m_gv, dat_gv)
   ir_gv_data <- utils::modifyList(dat_gv, c(tr_gv$constants, tr_gv$data))
@@ -499,16 +495,16 @@ test_that("Edge cases: tie() then cut(), group-varying multi_normal(sd, corr), 3
   m_bc3 <- jaba_model({
     mu_ig ~ normal(0, 1, dim = c("item", "group"))
     cut ~ normal(mu_ig, 1, dim = c("item", "step", "group")) |> ordered(axis = "step")
-    y ~ ordered_logistic(0, cut[item, , group], observed = TRUE)
+    y ~ ordered_logistic(0, cut[item, , group]) |> manifest()
   })
   tr_bc3 <- dsl_translate(m_bc3, dat_3d, coords = coords_3d)
   expect_true(grepl("mu_ig\\[i, k\\]", deparse1(tr_bc3$code)))
 
-  # 4. Multi-outcome custom loglik: c(y, rt) ~ loglik(..., observed = TRUE)
+  # 4. Multi-outcome custom loglik: c(y, rt) ~ loglik(...) |> manifest()
   dat_ml <- list(y = c(0.1, 0.2, 0.3), rt = c(1.0, 1.2, 0.9))
   m_ml <- jaba_model({
     mu ~ normal(0, 1)
-    c(y, rt) ~ loglik(-0.5 * (y - mu)^2 - 0.5 * (rt - 1)^2, observed = TRUE)
+    c(y, rt) ~ loglik(-0.5 * (y - mu)^2 - 0.5 * (rt - 1)^2) |> manifest()
   })
   tr_ml <- dsl_translate(m_ml, dat_ml)
   expect_true(grepl("dloglik", deparse1(tr_ml$code)))
@@ -540,7 +536,7 @@ test_that("Audit P0-1: multi_normal(sd = expr, corr = R) recursively indexes exp
   m_exp <- jaba_model({
     log_s ~ normal(0, 1, dim = K)
     R ~ lkj_corr(2, dim = K)
-    Y ~ multi_normal(mu0, sd = exp(log_s), corr = R, observed = TRUE)
+    Y ~ multi_normal(mu0, sd = exp(log_s), corr = R) |> manifest()
   })
   tr <- dsl_translate(m_exp, dat)
   ir_data <- utils::modifyList(dat, c(tr$constants, tr$data))
@@ -552,7 +548,7 @@ test_that("Audit P0-1: multi_normal(sd = expr, corr = R) recursively indexes exp
   m_scale <- jaba_model({
     s ~ half_normal(2, dim = K)
     R ~ lkj_corr(2, dim = K)
-    Y ~ multi_normal(mu0, sd = 2 * s, corr = R, observed = TRUE)
+    Y ~ multi_normal(mu0, sd = 2 * s, corr = R) |> manifest()
   })
   tr2 <- dsl_translate(m_scale, dat)
   ir2 <- ir_compile(tr2$code, utils::modifyList(dat, c(tr2$constants, tr2$data)),
@@ -568,7 +564,7 @@ test_that("Audit P0-2, P0-3, P1-5: mixture() K=2 simplex/inline constant weights
     w ~ dirichlet(alpha2)
     m1 ~ normal(0, 2)
     m2 ~ normal(2, 2)
-    y ~ mixture(w, normal(m1, 1), normal(m2, 1), observed = TRUE)
+    y ~ mixture(w, normal(m1, 1), normal(m2, 1)) |> manifest()
   })
   tr_dir2 <- dsl_translate(m_dir2, dat_n2)
   expect_true(grepl("log_mix_k\\(w\\[1L:2L\\]", deparse1(tr_dir2$code)))
@@ -578,7 +574,7 @@ test_that("Audit P0-2, P0-3, P1-5: mixture() K=2 simplex/inline constant weights
   m_c2 <- jaba_model({
     m1 ~ normal(0, 2)
     m2 ~ normal(2, 2)
-    y ~ mixture(c(0.3, 0.7), normal(m1, 1), normal(m2, 1), observed = TRUE)
+    y ~ mixture(c(0.3, 0.7), normal(m1, 1), normal(m2, 1)) |> manifest()
   })
   tr_c2 <- dsl_translate(m_c2, dat_n4)
   expect_true(grepl("log_mix_k\\(", deparse1(tr_c2$code)))
@@ -588,7 +584,7 @@ test_that("Audit P0-2, P0-3, P1-5: mixture() K=2 simplex/inline constant weights
     w ~ beta(1, 1)
     m1 ~ normal(0, 2)
     m2 ~ normal(2, 2)
-    y ~ mixture(w, normal(m1, 1, lower = 0), normal(m2, 1, lower = 0), observed = TRUE)
+    y ~ mixture(w, normal(m1, 1, lower = 0), normal(m2, 1, lower = 0)) |> manifest()
   })
   expect_error(dsl_translate(m_trunc, dat_n4), "does not support lower=/upper=")
 
@@ -596,7 +592,7 @@ test_that("Audit P0-2, P0-3, P1-5: mixture() K=2 simplex/inline constant weights
   m_unsup <- jaba_model({
     w ~ beta(1, 1)
     cut ~ normal(0, 2, dim = 2) |> ordered()
-    y ~ mixture(w, ordered_logistic(0, cut), ordered_logistic(1, cut), observed = TRUE)
+    y ~ mixture(w, ordered_logistic(0, cut), ordered_logistic(1, cut)) |> manifest()
   })
   expect_error(dsl_translate(m_unsup, dat_n4), "not supported")
 })
@@ -608,7 +604,7 @@ test_that("Audit P0-4, P1-1, P1-2, P1-6, P2-4: ordered/fix/tie safety", {
   fmat <- matrix(c(-1, NA, NA, NA), nrow = 2, ncol = 2)
   m_of <- jaba_model({
     cut ~ normal(0, 5, dim = c(J, K)) |> ordered() |> fix(fmat)
-    y ~ ordered_logistic(0, cut[item, ], observed = TRUE)
+    y ~ ordered_logistic(0, cut[item, ]) |> manifest()
   })
   expect_error(dsl_translate(m_of, c(dat, list(fmat = fmat))), "cannot combine ordered\\(\\) with fix\\(\\) directly")
 
@@ -617,7 +613,7 @@ test_that("Audit P0-4, P1-1, P1-2, P1-6, P2-4: ordered/fix/tie safety", {
   tmat_anc <- matrix(c(NA, "a", NA, "b"), nrow = 2, ncol = 2)
   m_anc <- jaba_model({
     cut ~ normal(0, 5, dim = c(J, K)) |> ordered() |> fix(fmat_anc) |> tie(tmat_anc)
-    y ~ ordered_logistic(0, cut[item, ], observed = TRUE)
+    y ~ ordered_logistic(0, cut[item, ]) |> manifest()
   })
   tr_anc <- dsl_translate(m_anc, c(dat, list(fmat_anc = fmat_anc, tmat_anc = tmat_anc)))
   expect_identical(tr_anc$tie$cut$n_free, 2L)
@@ -628,13 +624,13 @@ test_that("Audit P0-4, P1-1, P1-2, P1-6, P2-4: ordered/fix/tie safety", {
   # P1-2: ordered() without explicit axis= still rejects length < 2
   m_len1 <- jaba_model({
     cut ~ normal(0, 5) |> ordered()
-    y ~ normal(cut, 1, observed = TRUE)
+    y ~ normal(cut, 1) |> manifest()
   })
   expect_error(dsl_translate(m_len1, list(y = c(0.1, 0.2))), "needs length >= 2")
 
   m_col1 <- jaba_model({
     cut ~ normal(0, 5, dim = c(3, 1)) |> ordered()
-    y ~ normal(cut[1, 1], 1, observed = TRUE)
+    y ~ normal(cut[1, 1], 1) |> manifest()
   })
   expect_error(dsl_translate(m_col1, list(y = c(0.1, 0.2))), "needs length >= 2")
 
@@ -642,19 +638,19 @@ test_that("Audit P0-4, P1-1, P1-2, P1-6, P2-4: ordered/fix/tie safety", {
   bad_shape <- matrix(c(1, NA, NA, NA, 1, NA, NA, NA), nrow = 2, ncol = 4)
   m_bad_fix <- jaba_model({
     lam ~ normal(0, 2, dim = c(4, 2)) |> fix(bad_shape)
-    y ~ normal(lam[1, 1], 1, observed = TRUE)
+    y ~ normal(lam[1, 1], 1) |> manifest()
   })
   expect_error(dsl_translate(m_bad_fix, list(y = c(0.1, 0.2), bad_shape = bad_shape)), "dimensions 2 x 4, expected 4 x 2")
   m_bad_tie <- jaba_model({
     lam ~ normal(0, 2, dim = c(4, 2)) |> tie(bad_shape)
-    y ~ normal(lam[1, 1], 1, observed = TRUE)
+    y ~ normal(lam[1, 1], 1) |> manifest()
   })
   expect_error(dsl_translate(m_bad_tie, list(y = c(0.1, 0.2), bad_shape = bad_shape)), "dimensions 2 x 4, expected 4 x 2")
 
   # P2-4: vector lower/upper bound on tied parameter fails fast naming original variable
   m_bad_lo <- jaba_model({
     a ~ normal(0, 2, dim = 4, lower = lo) |> tie(c(1, 1, 2, 2))
-    y ~ normal(a[1], 1, observed = TRUE)
+    y ~ normal(a[1], 1) |> manifest()
   })
   expect_error(dsl_translate(m_bad_lo, list(y = c(0.1, 0.2), lo = c(0, 0, 0, 0))), "`lower` bound of tied parameter `a`")
 })
@@ -666,14 +662,14 @@ test_that("Audit P0-5, P1-9, P2-3: duplicate axis names, lkj_corr dim_names, mul
   # P0-5: duplicate axis names rejected
   m_dup_ax <- jaba_model({
     M ~ normal(0, 1, dim = c("item", "item"))
-    y ~ normal(M[1, 1], 1, observed = TRUE)
+    y ~ normal(M[1, 1], 1) |> manifest()
   })
   expect_error(dsl_translate(m_dup_ax, dat, coords = coords), "duplicate axis name")
 
   # P0-5: lkj_corr uses distinct row/col names
   m_lkj_nm <- jaba_model({
     R ~ lkj_corr(2, dim = "factor")
-    Y ~ multi_normal(mu0, cov = R, observed = TRUE)
+    Y ~ multi_normal(mu0, cov = R) |> manifest()
   })
   tr_lkj <- dsl_translate(m_lkj_nm, dat, coords = coords)
   expect_identical(tr_lkj$dim_names$R, c("factor_row", "factor_col"))
@@ -682,7 +678,7 @@ test_that("Audit P0-5, P1-9, P2-3: duplicate axis names, lkj_corr dim_names, mul
   m_mn1 <- jaba_model({
     R ~ lkj_corr(2, dim = 2)
     th ~ multi_normal(mu0, cov = R, dim = "person")
-    y ~ normal(th[1], 1, observed = TRUE)
+    y ~ normal(th[1], 1) |> manifest()
   })
   tr_mn1 <- dsl_translate(m_mn1, dat, coords = coords)
   expect_null(tr_mn1$dim_names$th)
@@ -698,7 +694,7 @@ test_that("Audit P0-6, P1-3, P1-7, P2-1, P2-2: markov() time_label, self-loop, i
   m_bad_pipe <- jaba_model({
     eta ~ normal(0, 2, dim = 2)
     z ~ markov(init = pi0, trans = P, dim = 4) |> quadrature()
-    y ~ bernoulli(logit = eta[z[time]], observed = TRUE)
+    y ~ bernoulli(logit = eta[z[time]]) |> manifest()
   })
   expect_error(dsl_translate(m_bad_pipe, dat_m), "only supports `\\|> enumerate\\(\\)` or `\\|> latent\\(\\)`")
 
@@ -746,7 +742,7 @@ test_that("Audit P0-6, P1-3, P1-7, P2-1, P2-2: markov() time_label, self-loop, i
     P ~ dirichlet(alpha, dim = c(T_len - 1, K))
     eta ~ normal(0, 2, dim = K)
     z ~ markov(init = pi0, trans = P, dim = c(N, T_len)) |> enumerate()
-    y ~ bernoulli(logit = eta[z[person, time]], observed = TRUE)
+    y ~ bernoulli(logit = eta[z[person, time]]) |> manifest()
   })
   tr_tv <- dsl_translate(m_tv, dat_tv)
   ir_tv_data <- utils::modifyList(dat_tv, c(tr_tv$constants, tr_tv$data))
@@ -758,7 +754,7 @@ test_that("Audit P1-4 & P2-5: inference spec method='vi'/fixed and multi-LHS log
   dat <- list(y = c(0.1, 0.2, 0.3), rt = c(1.0, 1.1, 1.2), person = 1:3)
   m <- jaba_model({
     theta ~ normal(0, 1, dim = 3) |> latent()
-    y ~ normal(theta[person], 1, observed = TRUE)
+    y ~ normal(theta[person], 1) |> manifest()
   })
   # P1-4: list(method = "vi", method = "mf") keeps vi_method = "mf" and list(method = "fixed") works
   tr_vi <- dsl_translate(dsl_set_inference(m, theta = list(method = "vi", method = "mf", q = 2L)), dat)
@@ -769,7 +765,7 @@ test_that("Audit P1-4 & P2-5: inference spec method='vi'/fixed and multi-LHS log
   # P2-5: unused LHS variable in multi-outcome loglik() fails fast
   m_unused_lhs <- jaba_model({
     mu ~ normal(0, 1)
-    c(y, rt) ~ loglik(-0.5 * (y - mu)^2, observed = TRUE)
+    c(y, rt) ~ loglik(-0.5 * (y - mu)^2) |> manifest()
   })
   expect_error(dsl_translate(m_unused_lhs, dat), "LHS variable\\(s\\) rt are not used")
 })
@@ -781,7 +777,7 @@ test_that("Carbon P0-1: dsl_vec_expr disambiguates category [1:K] vs observation
   mA <- jaba_model({
     alpha ~ normal(0, 2, dim = "cat")
     beta  ~ normal(0, 2, dim = "cat")
-    y ~ categorical(logit = alpha + beta * x, observed = TRUE)
+    y ~ categorical(logit = alpha + beta * x) |> manifest()
   })
   trA <- dsl_translate(mA, list(x = c(-1, 0, 1), y = 1:3),
     coords = list(person = paste0("p", 1:3), cat = paste0("c", 1:3)))
@@ -793,7 +789,7 @@ test_that("Carbon P0-1: dsl_vec_expr disambiguates category [1:K] vs observation
   mB <- jaba_model({
     alpha ~ normal(0, 2, dim = c("item", "cat"))
     delta ~ normal(0, 1, dim = "cat")
-    y ~ categorical(logit = alpha[item, ] + delta, observed = TRUE)
+    y ~ categorical(logit = alpha[item, ] + delta) |> manifest()
   })
   trB <- dsl_translate(mB, list(item = 1:2, y = c(1L, 2L)),
     coords = list(obs = 1:2, item = 1:2, cat = 1:2))
@@ -808,7 +804,7 @@ test_that("Carbon P0-5: factor and character index columns map to coords order i
   y <- c(3, 3, -3, -3, 0, 0)
   m <- jaba_model({
     alpha ~ normal(0, 5, dim = "person")
-    y ~ normal(alpha[p], 0.5, observed = TRUE)
+    y ~ normal(alpha[p], 0.5) |> manifest()
   })
   tr_fac <- dsl_translate(m, list(p = p_fac, y = y), coords = coords)
   expect_equal(tr_fac$data$p, c(1L, 1L, 2L, 2L, 3L, 3L))
@@ -825,7 +821,7 @@ test_that("Carbon P1-2: 3D markov() trans cube (T - 1 == K) respects dimnames an
   P[1, , ] <- matrix(c(0.9, 0.05, 0.05, 0.05, 0.9, 0.05, 0.05, 0.05, 0.9), 3, 3, byrow = TRUE)
   m <- jaba_model({
     z ~ markov(init = c(1 / 3, 1 / 3, 1 / 3), trans = P, dim = c(2, 4)) |> enumerate()
-    y ~ normal(z[pid, tid], 1, observed = TRUE)
+    y ~ normal(z[pid, tid], 1) |> manifest()
   })
   tr <- dsl_translate(m, list(P = P, pid = rep(1:2, each = 4), tid = rep(1:4, 2), y = rnorm(8)))
   code_txt <- paste(trimws(deparse(tr$code, width.cutoff = 500L)), collapse = " ")
@@ -836,7 +832,7 @@ test_that("Carbon P1-5 & P2-3: mixture() with NA observations compiles cleanly; 
   m_mix <- jaba_model({
     w  ~ dirichlet(c(1, 1))
     mu ~ normal(0, 3, dim = 2) |> ordered()
-    y  ~ mixture(w, normal(mu[1], 1), normal(mu[2], 1), observed = TRUE)
+    y  ~ mixture(w, normal(mu[1], 1), normal(mu[2], 1)) |> manifest()
   })
   dat_na <- list(y = c(-1.2, NA_real_, 1.5))
   tr_na <- dsl_translate(m_mix, dat_na)
@@ -848,14 +844,14 @@ test_that("Carbon P1-5 & P2-3: mixture() with NA observations compiles cleanly; 
   # P2-3: wrong ordered(axis = 1) sliced on axis 2
   m_ax <- jaba_model({
     cut ~ normal(0, 2, dim = c(3, 2)) |> ordered(axis = 1)
-    y ~ ordered_logistic(0, cutpoints = cut[item, ], observed = TRUE)
+    y ~ ordered_logistic(0, cutpoints = cut[item, ]) |> manifest()
   })
   expect_error(dsl_translate(m_ax, list(item = 1:3, y = 1:3), strict = TRUE), "slices axis 2, but `cut` is ordered along axis 1")
 
   # P2-3: unordered parameter wrapped in + 0
   m_cp <- jaba_model({
     cut_raw ~ normal(0, 2, dim = c(3, 2))
-    y ~ ordered_logistic(0, cutpoints = cut_raw[item, ] + 0, observed = TRUE)
+    y ~ ordered_logistic(0, cutpoints = cut_raw[item, ] + 0) |> manifest()
   })
   expect_error(dsl_translate(m_cp, list(item = 1:3, y = 1:3), strict = TRUE), "must be constrained with")
 })
@@ -867,14 +863,14 @@ test_that("a data covariate of length N is never taken as the K class logits (no
   expect_error(dsl_translate(jaba_model({
     g0 ~ normal(0, 5)
     cls ~ categorical(logit = g0 + z, dim = n) |> enumerate()
-    y ~ bernoulli(p = 0.5 + 0 * cls[person], observed = TRUE)
+    y ~ bernoulli(p = 0.5 + 0 * cls[person]) |> manifest()
   }), dat), "needs a slice")
   # Written as k01 * (g0 + z) (k01 = c(0, 1) gives the category axis) it is right: z goes by person, k01 is the two
   # categories
   code <- paste(deparse(dsl_translate(jaba_model({
     g0 ~ normal(0, 5)
     cls ~ categorical(logit = k01 * (g0 + z), dim = n) |> enumerate()
-    y ~ bernoulli(p = 0.5 + 0 * cls[person], observed = TRUE)
+    y ~ bernoulli(p = 0.5 + 0 * cls[person]) |> manifest()
   }), dat)$code, width.cutoff = 500L), collapse = " ")
   expect_match(code, "k01[1L:2L] * (g0 + z[i])", fixed = TRUE)
 })

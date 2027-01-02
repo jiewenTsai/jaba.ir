@@ -3,7 +3,7 @@ test_that("jaba.graph: DSL, ir_compile, ir_layer, transform_plan, ir_validate, a
     mu ~ normal(0, 5)
     sigma ~ half_normal(2)
     theta ~ normal(mu, 1, dim = n) |> laplace()
-    y ~ normal(theta[person], sigma, observed = TRUE)
+    y ~ normal(theta[person], sigma) |> manifest()
   })
   expect_s3_class(m, "jaba_dsl")
 
@@ -19,7 +19,7 @@ test_that("jaba({ ... }) emits deprecation warning and still returns a jaba_dsl 
   expect_warning(
     m <- jaba({
       mu ~ normal(0, 5)
-      y ~ normal(mu, 1, observed = TRUE)
+      y ~ normal(mu, 1) |> manifest()
     }),
     "jaba_model"
   )

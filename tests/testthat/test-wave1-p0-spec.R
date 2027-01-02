@@ -9,7 +9,7 @@ test_that("ordered() on 2D defaults to axis = 2 and accepts positional axis", {
     theta ~ normal(0, 1, dim = N)
     a ~ lognormal(0, 0.5, dim = J)
     k ~ normal(0, 2, dim = c(J, 2)) |> ordered()
-    y ~ ordered_logistic(a[item] * theta[person], k[item, ], observed = TRUE)
+    y ~ ordered_logistic(a[item] * theta[person], k[item, ]) |> manifest()
   })
   g_def <- jaba_graph(m_def, d_list) |> integrate_out(theta)
   sp_def <- graph_gllvam_spec(g_def)$spec
@@ -20,7 +20,7 @@ test_that("ordered() on 2D defaults to axis = 2 and accepts positional axis", {
     theta ~ normal(0, 1, dim = N)
     a ~ lognormal(0, 0.5, dim = J)
     k ~ ordered(normal(0, 2, dim = c(J, 2)), 2)
-    y ~ ordered_logistic(a[item] * theta[person], k[item, ], observed = TRUE)
+    y ~ ordered_logistic(a[item] * theta[person], k[item, ]) |> manifest()
   })
   g_pos <- jaba_graph(m_pos, d_list) |> integrate_out(theta)
   sp_pos <- graph_gllvam_spec(g_pos)$spec
@@ -65,7 +65,7 @@ test_that("graph_gllvam_spec errors explicitly instead of silently dropping unsu
   m_bnd <- jaba_model({
     theta ~ normal(0, 1, dim = N)
     b ~ normal(0, 1, upper = 0, dim = J)
-    y ~ bernoulli(logit = theta[person] + b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] + b[item]) |> manifest()
   })
   g_bnd <- jaba_graph(m_bnd, d_list) |> integrate_out(theta)
   expect_error(graph_gllvam_spec(g_bnd), "upper")
@@ -74,7 +74,7 @@ test_that("graph_gllvam_spec errors explicitly instead of silently dropping unsu
   m_fixd <- jaba_model({
     theta ~ normal(0, 1, dim = N)
     b ~ normal(0, 1, dim = J) |> fix(fl, as_data = TRUE)
-    y ~ bernoulli(logit = theta[person] + b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] + b[item]) |> manifest()
   })
   g_fixd <- jaba_graph(m_fixd, d_list) |> integrate_out(theta)
   expect_error(graph_gllvam_spec(g_fixd), "as_data")
@@ -83,7 +83,7 @@ test_that("graph_gllvam_spec errors explicitly instead of silently dropping unsu
   m_prec <- jaba_model({
     theta ~ multi_normal(c(0, 0), prec = P0, dim = N)
     b ~ normal(0, 1, dim = J)
-    y ~ bernoulli(logit = theta[person, 1] + theta[person, 2] + b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person, 1] + theta[person, 2] + b[item]) |> manifest()
   })
   g_prec <- jaba_graph(m_prec, d_list) |> integrate_out(theta)
   expect_error(graph_gllvam_spec(g_prec), "prec")

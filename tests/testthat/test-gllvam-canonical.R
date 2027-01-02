@@ -16,20 +16,20 @@ test_that("declaration-level gllvam view is invariant across 2PL, raters, growth
     a <- exp(la)
     d ~ normal(0, 2, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = a[item] * theta[person] - d[item], observed = TRUE)
+    y ~ bernoulli(logit = a[item] * theta[person] - d[item]) |> manifest()
   })
   m2 <- jaba_model({
     la ~ normal(0, 0.5, dim = J)
     a <- exp(la)
     b ~ normal(0, 2, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = a[item] * (theta[person] - b[item]), observed = TRUE)
+    y ~ bernoulli(logit = a[item] * (theta[person] - b[item])) |> manifest()
   })
   m3 <- jaba_model({
     a ~ lognormal(0, 0.5, dim = J)
     d ~ normal(0, 2, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = a[item] * theta[person] - d[item], observed = TRUE)
+    y ~ bernoulli(logit = a[item] * theta[person] - d[item]) |> manifest()
   })
 
   g1 <- jaba_graph(m1, d_2pl) |> integrate_out(theta)
@@ -56,12 +56,12 @@ test_that("declaration-level gllvam view is invariant across 2PL, raters, growth
   mr1 <- jaba_model({
     mu ~ normal(0, 2); b ~ normal(0, 2, dim = J); s_t ~ half_normal(1); s_u ~ half_normal(1)
     theta ~ normal(0, s_t, dim = N); u ~ normal(0, s_u, dim = R)
-    y ~ bernoulli(logit = mu + theta[person] + u[rater] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = mu + theta[person] + u[rater] - b[item]) |> manifest()
   })
   mr2 <- jaba_model({
     mu ~ normal(0, 2); b ~ normal(0, 2, dim = J); s_t ~ half_normal(1); s_u ~ half_normal(1)
     zt ~ normal(0, 1, dim = N); zu ~ normal(0, 1, dim = R)
-    y ~ bernoulli(logit = mu + s_t * zt[person] + s_u * zu[rater] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = mu + s_t * zt[person] + s_u * zu[rater] - b[item]) |> manifest()
   })
   vr1 <- graph_gllvam_view(jaba_graph(mr1, d_rat) |> integrate_out(theta, u))
   vr2 <- graph_gllvam_view(jaba_graph(mr2, d_rat) |> integrate_out(zt, zu))
@@ -77,7 +77,7 @@ test_that("structural feature bitset refuses nonsmooth, 3PL-strict, and respects
   # Any smooth predictor; a kink is refused, unless it reads data only
   view <- function(eta) graph_gllvam_view(jaba_graph(eval(bquote(jaba_model({
     b ~ normal(0, 2, dim = J); theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = .(eta) - b[item], observed = TRUE)
+    y ~ bernoulli(logit = .(eta) - b[item]) |> manifest()
   }))), d) |> integrate_out(theta))
   expect_true(view(quote(theta[person] + 0.2 * theta[person]^2))$certified)
   expect_true(view(quote(ifelse(item > 2, 1, 2) * theta[person]))$certified)
@@ -88,7 +88,7 @@ test_that("structural feature bitset refuses nonsmooth, 3PL-strict, and respects
   m_3pl <- jaba_model({
     a ~ lognormal(0, 0.5, dim = J); b ~ normal(0, 2, dim = J); g ~ beta(5, 17, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(p = g[item] + (1 - g[item]) * plogis(a[item] * theta[person] - b[item]), observed = TRUE)
+    y ~ bernoulli(p = g[item] + (1 - g[item]) * plogis(a[item] * theta[person] - b[item])) |> manifest()
   })
   g_3pl <- jaba_graph(m_3pl, d) |> integrate_out(theta)
   expect_true(graph_gllvam_view(g_3pl, allow_3pl = TRUE)$certified)
@@ -99,7 +99,7 @@ test_that("structural feature bitset refuses nonsmooth, 3PL-strict, and respects
     b ~ normal(0, 2, dim = J)
     t1 ~ normal(0, 1, dim = N); t2 ~ normal(0, 1, dim = N); t3 ~ normal(0, 1, dim = N); t4 ~ normal(0, 1, dim = N)
     t5 ~ normal(0, 1, dim = N); t6 ~ normal(0, 1, dim = N); t7 ~ normal(0, 1, dim = N); t8 ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = t1[person] + t2[person] + t3[person] + t4[person] + t5[person] + t6[person] + t7[person] + t8[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = t1[person] + t2[person] + t3[person] + t4[person] + t5[person] + t6[person] + t7[person] + t8[person] - b[item]) |> manifest()
   })
   v_hd <- graph_gllvam_view(jaba_graph(m_hd, d) |> integrate_out(t1, t2, t3, t4, t5, t6, t7, t8))
   expect_true(v_hd$certified)
@@ -114,7 +114,7 @@ test_that("declaration-level lazy graph scales to N = 100,000, J = 50 in < 2 s w
   d_big <- list(y = integer(M), person = rep(seq_len(N), each = J), item = rep(seq_len(J), times = N), N = N, J = J)
   m <- jaba_model({
     a ~ lognormal(0, 0.5, dim = J); d ~ normal(0, 2, dim = J); theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = a[item] * theta[person] - d[item], observed = TRUE)
+    y ~ bernoulli(logit = a[item] * theta[person] - d[item]) |> manifest()
   })
   t0 <- proc.time()[["elapsed"]]
   g_big <- jaba_graph(m, d_big) |> integrate_out(theta)
@@ -128,7 +128,7 @@ test_that("declaration-level lazy graph scales to N = 100,000, J = 50 in < 2 s w
 test_that("an argument of a prior that is built with a function of R is sent as data", {
   m <- jaba_model({
     be ~ multi_normal(c(0, 0, 0), diag(3))
-    y ~ normal(x %*% be, 1, observed = TRUE)
+    y ~ normal(x %*% be, 1) |> manifest()
   })
   s <- graph_gllvam_spec(jaba_graph(m, list(x = matrix(1:30 / 10, 10), y = 1:10 / 10)), out_dir = tempfile("spec_"))$spec
   sent <- s$layer2_u[[1L]]$arg_asts[[2L]]$name

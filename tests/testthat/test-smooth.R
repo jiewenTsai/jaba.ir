@@ -191,7 +191,7 @@ test_that("a vector with one value per row, read by an index of the units, gives
     s ~ gamma(2, 2)
     w ~ normal(0, s, dim = K)
     curve <- slope * line + wiggle %*% w
-    y ~ normal(curve[person], 1, observed = TRUE)
+    y ~ normal(curve[person], 1) |> manifest()
   })
   dat <- \(x) {
     b <- smooth_basis(x, k = 6)
@@ -204,7 +204,7 @@ test_that("a vector with one value per row, read by an index of the units, gives
   lag <- jaba_model({
     r ~ normal(0, 1)
     mu <- r * x
-    y ~ normal(mu[prev], 1, observed = TRUE)
+    y ~ normal(mu[prev], 1) |> manifest()
   })
   expect_silent(dsl_translate(lag, list(x = rnorm(10), y = rnorm(10), prev = c(1, 1:9))))
 })

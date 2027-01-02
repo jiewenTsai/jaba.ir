@@ -1,10 +1,4 @@
-test_that("manifest() pipe modifier matches observed = TRUE in DSL and graph", {
-  m_obs <- jaba_model({
-    b     ~ normal(0, 2, dim = J)
-    theta ~ normal(0, 1, dim = N) |> latent()
-    eta   <- theta[person] - b[item]
-    y     ~ bernoulli(logit = eta, observed = TRUE)
-  })
+test_that("manifest() marks data in DSL and graph", {
   m_man <- jaba_model({
     b     ~ normal(0, 2, dim = J)
     theta ~ normal(0, 1, dim = N) |> latent()
@@ -19,17 +13,68 @@ test_that("manifest() pipe modifier matches observed = TRUE in DSL and graph", {
     N = 3L, J = 2L
   )
 
-  g_obs <- jaba_graph(m_obs, d)
   g_man <- jaba_graph(m_man, d)
 
   expect_true(g_man$nodes$y$observed)
+  expect_false(g_man$nodes$theta$observed)
   expect_identical(g_man$nodes$y$dist, "bernoulli")
-  expect_identical(as.data.frame(g_man), as.data.frame(g_obs))
+  expect_identical(deparse1(g_man$nodes$y$rhs), "bernoulli(logit = eta)")
+  expect_true(graph_gllvam_view(g_man)$certified)
+})
 
-  v_obs <- graph_gllvam_view(g_obs)
-  v_man <- graph_gllvam_view(g_man)
-  expect_true(v_man$certified)
-  expect_identical(v_man$slots, v_obs$slots)
+test_that("`observed =` inside a call stops and shows the statement rewritten", {
+  d <- list(y = c(1L, 0L), x = c(0.5, 1.5), N = 2L)
+  stops <- function(model, text) expect_error(jaba_graph(model, d), text, fixed = TRUE)
+
+  stops(jaba_model({
+    p ~ beta(1, 1)
+    y ~ bernoulli(p = p, observed = TRUE)
+  }), "jaba_model: write `y ~ bernoulli(p = p) |> manifest()`; `observed = TRUE` is no longer part of the language")
+  # The argument in another place, with the pipe as well, and with a pipe after it
+  stops(jaba_model({
+    p ~ beta(1, 1)
+    y ~ bernoulli(observed = TRUE, p = p) |> manifest()
+  }), "write `y ~ bernoulli(p = p) |> manifest()`; `observed = TRUE`")
+  stops(jaba_model({
+    mu ~ normal(0, 2)
+    x ~ normal(mu, 1, observed = TRUE) |> censor(upper = 2)
+  }), "write `x ~ normal(mu, 1) |> manifest() |> censor(upper = 2)`; `observed = TRUE`")
+  stops(jaba_model({
+    w ~ beta(1, 1)
+    x ~ mixture(w, normal(0, 1), normal(2, 1), observed = TRUE)
+  }), "write `x ~ mixture(w, normal(0, 1), normal(2, 1)) |> manifest()`; `observed = TRUE`")
+  stops(jaba_model({
+    a ~ normal(0, 1)
+    c(y, x) ~ loglik(-0.5 * (y - a)^2 - 0.5 * (x - a)^2, observed = TRUE)
+  }), "write `c(y, x) ~ loglik(-0.5 * (y - a)^2 - 0.5 * (x - a)^2) |> manifest()`; `observed = TRUE`")
+  stops(jaba_model({
+    w ~ beta(1, 1)
+    x ~ mixture(w, normal(0, 1, observed = TRUE), normal(2, 1)) |> manifest()
+  }), "`observed =` is no longer part of the language, and a mixture() component takes no mark")
+
+  # observed = FALSE said "not data": now that is a statement without a mark
+  stops(jaba_model({
+    p ~ beta(1, 1, observed = FALSE)
+    y ~ bernoulli(p = p) |> manifest()
+  }), paste0("jaba_model: write `p ~ beta(1, 1)`; `observed = FALSE` is no longer part of the language. A statement without ",
+    "`|> manifest()` is not data; add `|> latent()` when it is a latent variable to integrate out"))
+  stops(jaba_model({
+    theta ~ normal(0, 1, dim = N, observed = FALSE) |> quadrature()
+    y ~ bernoulli(logit = theta) |> manifest()
+  }), "write `theta ~ normal(0, 1, dim = N) |> quadrature()`; `observed = FALSE` is no longer part of the language. A statement without `|> manifest()` is not data")
+  stops(jaba_model({
+    p ~ beta(1, 1)
+    y ~ bernoulli(p = p, observed = flag)
+  }), "`observed = flag` is no longer part of the language. Write `y ~ bernoulli(p = p)`, and add `|> manifest()` when it is data")
+  # Without strict mode too: the argument is gone, and a variable found in the data is still data without a mark
+  expect_error(dsl_translate(jaba_model({
+    p ~ beta(1, 1)
+    y ~ bernoulli(p = p, observed = TRUE)
+  }), d, strict = FALSE), "write `y ~ bernoulli(p = p) |> manifest()`", fixed = TRUE)
+  expect_silent(dsl_translate(jaba_model({
+    p ~ beta(1, 1)
+    y ~ bernoulli(p = p)
+  }), d, strict = FALSE))
 })
 
 test_that("manifest() composes with censor(), mixture(), and loglik()", {
@@ -83,9 +128,9 @@ test_that("manifest() rejects invalid arguments and conflicting modifiers", {
   expect_error(
     jaba_graph(jaba_model({
       p ~ beta(1, 1)
-      y ~ bernoulli(p = p, observed = TRUE) |> manifest()
+      y ~ bernoulli(p = p) |> manifest() |> manifest()
     }), d),
-    "do not combine"
+    "`y` repeats `|> manifest()`", fixed = TRUE
   )
   expect_error(
     jaba_graph(jaba_model({

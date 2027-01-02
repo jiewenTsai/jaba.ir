@@ -3,12 +3,12 @@ test_that("variational() pipe and dsl_set_inference work identically to vi()", {
   m_var <- jaba_model({
     theta ~ normal(0, 1, dim = 3) |> quadrature(n_points = 7)
     u ~ normal(0, 1, dim = 2) |> variational(S = 16)
-    y ~ bernoulli(logit = theta[person] + u[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] + u[item]) |> manifest()
   })
   m_vi <- jaba_model({
     theta ~ normal(0, 1, dim = 3) |> quadrature(n_points = 7)
     u ~ normal(0, 1, dim = 2) |> vi(S = 16)
-    y ~ bernoulli(logit = theta[person] + u[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] + u[item]) |> manifest()
   })
   tr_var <- dsl_translate(m_var, dat)
   tr_vi <- dsl_translate(m_vi, dat)
@@ -17,7 +17,7 @@ test_that("variational() pipe and dsl_set_inference work identically to vi()", {
   m_lat <- jaba_model({
     theta ~ normal(0, 1, dim = 3) |> quadrature(n_points = 7)
     u ~ normal(0, 1, dim = 2) |> latent()
-    y ~ bernoulli(logit = theta[person] + u[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] + u[item]) |> manifest()
   })
   m_over <- dsl_set_inference(m_lat, u = list("variational", S = 16))
   expect_identical(dsl_translate(m_over, dat)$rules, tr_vi$rules)

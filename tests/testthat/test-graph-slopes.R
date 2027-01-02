@@ -29,20 +29,20 @@ test_that("the derivative of every category probability is the difference quotie
     a ~ lognormal(0, .5, dim = J)
     b ~ normal(0, 3, dim = c(J, 3)) |> ordered()
     theta ~ normal(0, 1, dim = N)
-    y ~ ordered_logistic(a[item] * theta[person], b[item, ], observed = TRUE)
+    y ~ ordered_logistic(a[item] * theta[person], b[item, ]) |> manifest()
   }), four, values)
   check(jaba_model({
     a ~ lognormal(0, .5, dim = J)
     b ~ normal(0, 3, dim = c(J, 3))
     theta ~ normal(0, 1, dim = N)
-    y ~ partial_credit(theta[person], b[item, ], a[item], observed = TRUE)
+    y ~ partial_credit(theta[person], b[item, ], a[item]) |> manifest()
   }), four, values)
   check(jaba_model({
     a ~ lognormal(0, .5, dim = J)
     b ~ normal(0, 3, dim = J)
     c ~ beta(5, 17, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(c[item] + (1 - c[item]) * plogis(a[item] * (theta[person] - b[item])), observed = TRUE)
+    y ~ bernoulli(c[item] + (1 - c[item]) * plogis(a[item] * (theta[person] - b[item]))) |> manifest()
   }), two, list(a = values$a, b = rnorm(J), c = runif(J, .1, .3), theta = values$theta))
   check(jaba_model({
     b ~ normal(0, 3, dim = J)
@@ -50,13 +50,13 @@ test_that("the derivative of every category probability is the difference quotie
     u ~ normal(0, 1, dim = c(N, B))
     theta ~ normal(0, 1, dim = N)
     eta <- theta[person] + s * u[person, block] - b[item]
-    y ~ bernoulli(logit = eta, observed = TRUE)
+    y ~ bernoulli(logit = eta) |> manifest()
   }), two, list(b = rnorm(J), s = .8, theta = values$theta, u = matrix(rnorm(N * 3), N)))
   check(jaba_model({
     b ~ normal(0, 3, dim = J)
     u ~ normal(0, 1, dim = N)
     theta ~ normal(0, 1, dim = N)
-    y ~ normal(theta[person] * b[item], exp(.3 * u[person]), observed = TRUE)
+    y ~ normal(theta[person] * b[item], exp(.3 * u[person])) |> manifest()
   }), rnorm(N * J), list(b = rnorm(J), theta = values$theta, u = rnorm(N)))
 })
 

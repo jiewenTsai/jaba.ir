@@ -15,18 +15,18 @@ test_that("functions that need the whole vector stop when they get model unknown
     m <- eval(substitute(jaba_model({
       b ~ normal(0, 1)
       e <- b * x
-      y ~ normal(F, 1, observed = TRUE)
+      y ~ normal(F, 1) |> manifest()
     }), list(F = str2lang(f))))
     expect_error(dsl_translate(m, d8), "whole vector|not available", info = f)
   }
   # The same when the function is hidden in an index, a mixture component or a truncation bound
   expect_error(dsl_translate(jaba_model({
     b ~ normal(0, 1, dim = 2)
-    y ~ mixture(0.5, normal(rev(b[g]), 1), normal(0, 1), observed = TRUE)
+    y ~ mixture(0.5, normal(rev(b[g]), 1), normal(0, 1)) |> manifest()
   }), d8), "rev\\(\\)")
   expect_error(dsl_translate(jaba_model({
     b ~ normal(0, 1)
-    y ~ normal(foo(b * x), 1, observed = TRUE)
+    y ~ normal(foo(b * x), 1) |> manifest()
   }), d8), "not a known function")
 })
 
@@ -34,7 +34,7 @@ test_that("the same functions of data only are evaluated once on the full data",
   m <- jaba_model({
     b ~ normal(0, 1)
     th ~ normal(0, 1, dim = 2)
-    y ~ normal(b * cumsum(x) + th[rev(g)] + mean(x) + length(y) / 10 + 0.1 * (1:n), 1, observed = TRUE)
+    y ~ normal(b * cumsum(x) + th[rev(g)] + mean(x) + length(y) / 10 + 0.1 * (1:n), 1) |> manifest()
   })
   th <- c(0.3, -0.4)
   mu <- 0.7 * cumsum(d8$x) + th[rev(d8$g)] + mean(d8$x) + 0.8 + 0.1 * (1:8)
@@ -43,7 +43,7 @@ test_that("the same functions of data only are evaluated once on the full data",
   # Labels cannot be computed with
   m2 <- jaba_model({
     th ~ normal(0, 1, dim = 2)
-    y ~ normal(th[rev(f)], 1, observed = TRUE)
+    y ~ normal(th[rev(f)], 1) |> manifest()
   })
   expect_error(dsl_translate(m2, c(d8, list(f = factor(rep(c("a", "b"), 4))))), "compute it before the model")
 })
@@ -53,18 +53,18 @@ test_that("functions of the user keep working; the ones that mix rows stop", {
   shift <- function(z) z - mean(z)
   m <- jaba_model({
     b ~ normal(0, 1)
-    y ~ normal(myf(b * x), 1, observed = TRUE)
+    y ~ normal(myf(b * x), 1) |> manifest()
   })
   expect_match(paste(deparse(dsl_translate(m, d8)$code), collapse = ""), "myf(b * x[i])", fixed = TRUE)
   expect_error(dsl_translate(jaba_model({
     b ~ normal(0, 1)
-    y ~ normal(shift(b * x), 1, observed = TRUE)
+    y ~ normal(shift(b * x), 1) |> manifest()
   }), d8), "element by element")
   old <- options(jaba.graph.custom_funs = list(regf = function(a, k) a^2 + k, scalar_only = function(a) if (a > 0) a else 0))
   on.exit(options(old))
   m3 <- jaba_model({
     b ~ normal(0, 1)
-    y ~ normal(regf(b * x, 2) + scalar_only(b), 1, observed = TRUE)
+    y ~ normal(regf(b * x, 2) + scalar_only(b), 1) |> manifest()
   })
   expect_equal(lj(m3, d8, list(b = 0.7)),
     dnorm(0.7, log = TRUE) + sum(dnorm(d8$y, (0.7 * d8$x)^2 + 2 + 0.7, 1, log = TRUE)))
@@ -79,7 +79,7 @@ test_that("link functions with extra arguments are computed as R defines them", 
   for (f in forms) {
     m <- eval(substitute(jaba_model({
       b ~ normal(0, 1)
-      y ~ normal(F + 0 * b, 1, observed = TRUE)
+      y ~ normal(F + 0 * b, 1) |> manifest()
     }), list(F = str2lang(f))))
     want <- dnorm(b, log = TRUE) + sum(dnorm(p01$y, eval(str2lang(f), list(x = p01$x, b = b)), 1, log = TRUE))
     expect_equal(lj(m, p01, list(b = b)), want, info = f)
@@ -87,7 +87,7 @@ test_that("link functions with extra arguments are computed as R defines them", 
   # Those in truncation bounds must be rewritten too
   mt <- jaba_model({
     b ~ normal(0, 1)
-    y ~ normal(b, 1, lower = -pnorm(x, 1, 2) - 1, observed = TRUE)
+    y ~ normal(b, 1, lower = -pnorm(x, 1, 2) - 1) |> manifest()
   })
   lo <- -pnorm(p01$x, 1, 2) - 1
   expect_equal(lj(mt, p01, list(b = b)), dnorm(b, log = TRUE) +
@@ -97,7 +97,7 @@ test_that("link functions with extra arguments are computed as R defines them", 
   for (f in names(bad)) {
     m <- eval(substitute(jaba_model({
       b ~ normal(0, 1)
-      y ~ normal(b * F, 1, observed = TRUE)
+      y ~ normal(b * F, 1) |> manifest()
     }), list(F = str2lang(f))))
     expect_error(dsl_translate(m, p01), bad[[f]], info = f)
   }
@@ -108,7 +108,7 @@ test_that("a range where a row needs one value stops; ranges in reducers and vec
     m <- eval(substitute(jaba_model({
       b ~ normal(0, 1, dim = 2)
       th ~ normal(0, 1, dim = 2)
-      y ~ normal(F + th[g] * b[g], 1, observed = TRUE)
+      y ~ normal(F + th[g] * b[g], 1) |> manifest()
     }), list(F = str2lang(f))))
     expect_error(dsl_translate(m, d8), "gives several values where every row needs one", info = f)
   }
@@ -116,7 +116,7 @@ test_that("a range where a row needs one value stops; ranges in reducers and vec
   d <- c(d8, list(X = X, row = 1:8))
   m <- jaba_model({
     b ~ normal(0, 1, dim = 3)
-    y ~ normal(inprod(X[row, 1:2], b[1:2]) + sum(b[2:3]), 1, observed = TRUE)
+    y ~ normal(inprod(X[row, 1:2], b[1:2]) + sum(b[2:3]), 1) |> manifest()
   })
   b <- c(0.4, -0.2, 0.9)
   mu <- drop(X[, 1:2] %*% b[1:2]) + sum(b[2:3])
@@ -130,7 +130,7 @@ test_that("a vector whose length is both the rows and the categories must be ind
   mk <- function(e) eval(substitute(jaba_model({
     a0 ~ normal(0, 1)
     u ~ normal(0, 1, dim = 3)
-    y ~ categorical(logit = E, observed = TRUE)
+    y ~ categorical(logit = E) |> manifest()
   }), list(E = str2lang(e))))
   expect_error(dsl_translate(mk("a0 + kk * u"), d), "one value per row or one value per category")
   a0 <- 0.3
@@ -150,13 +150,13 @@ test_that("a vector whose length is both the rows and the categories must be ind
   # Mixture weights with two rows and two components
   m2 <- jaba_model({
     m1 ~ normal(0, 1)
-    y ~ mixture(w, normal(m1, 1), normal(3, 1), observed = TRUE)
+    y ~ mixture(w, normal(m1, 1), normal(3, 1)) |> manifest()
   })
   d2 <- list(y = c(0.2, 2.5), w = c(0.3, 0.7), row = 1:2)
   expect_error(dsl_translate(m2, d2), "one weight per component")
   m2b <- jaba_model({
     m1 ~ normal(0, 1)
-    y ~ mixture(w[1:2], normal(m1, 1), normal(3, 1), observed = TRUE)
+    y ~ mixture(w[1:2], normal(m1, 1), normal(3, 1)) |> manifest()
   })
   expect_equal(lj(m2b, d2, list(m1 = 0.1)), dnorm(0.1, log = TRUE) +
     sum(log(0.3 * dnorm(d2$y, 0.1) + 0.7 * dnorm(d2$y, 3))))
@@ -166,7 +166,7 @@ test_that("a sum over categories inside a vector argument is a sum, also when ro
   d <- list(y = c(1L, 3L, 2L))
   m <- jaba_model({
     v ~ normal(0, 1, dim = 3)
-    y ~ categorical(p = exp(v) / sum(exp(v)), observed = TRUE)
+    y ~ categorical(p = exp(v) / sum(exp(v))) |> manifest()
   })
   v <- c(0.2, -0.3, 0.5)
   p <- exp(v) / sum(exp(v))
@@ -178,7 +178,7 @@ test_that("axis names are checked in one-dimensional statements", {
   m <- jaba_model({
     d ~ normal(0, 1, dim = "item")
     th ~ normal(d, 1, dim = "person")
-    y ~ normal(th[p], 1, observed = TRUE)
+    y ~ normal(th[p], 1) |> manifest()
   })
   dat <- list(y = c(0.1, 0.2, 0.3), p = 1:3, k = c(2L, 1L, 3L))
   expect_error(dsl_translate(m, dat, coords = coords), "axis `item`|over `item`|the axis `item`")
@@ -186,13 +186,13 @@ test_that("axis names are checked in one-dimensional statements", {
     d ~ normal(0, 1, dim = "item")
     e ~ normal(0, 1, dim = "person")
     mu <- d + e
-    y ~ normal(mu, 1, observed = TRUE)
+    y ~ normal(mu, 1) |> manifest()
   })
   expect_error(dsl_translate(m2, dat, coords = coords), "runs over")
   m3 <- jaba_model({
     d ~ normal(0, 1, dim = "item")
     th ~ normal(d[k], 1, dim = "person")
-    y ~ normal(th, 1, observed = TRUE)
+    y ~ normal(th, 1) |> manifest()
   })
   v <- list(d = c(0.1, 0.4, -0.2), th = c(1, 0, 0.5))
   expect_equal(lj(m3, dat, v, coords = coords), sum(dnorm(v$d, log = TRUE)) + sum(dnorm(v$th, v$d[dat$k], 1, log = TRUE)) +
@@ -204,7 +204,7 @@ test_that("a sum over the rows is not taken for one value per row", {
   d <- list(y = rnorm(6), x = rnorm(6), p = c(1L, 2L, 2L, 1L, 2L, 1L), r = 1:6, X = matrix(rnorm(12), 6), S = matrix(rnorm(36), 6),
     w = c(0.5, 2, 1))
   mk <- function(e, prior = "a ~ normal(0, 1, dim = 2)", more = "") {
-    eval(parse(text = sprintf("jaba_model({%s; %s; y ~ normal(%s, 1, observed = TRUE)})", prior, more, e)))
+    eval(parse(text = sprintf("jaba_model({%s; %s; y ~ normal(%s, 1) |> manifest()})", prior, more, e)))
   }
   a <- c(0.4, -0.9)
   pr <- sum(dnorm(a, log = TRUE))
@@ -238,7 +238,7 @@ test_that("a sum in a statement with two axes is the sum of the whole vector", {
   m <- jaba_model({
     a ~ normal(0, 1, dim = 2)
     m ~ normal(sum(a) + 0.1 * sum(z) + a, 1, dim = c(3, 2))
-    y ~ normal(m[r, k], 1, observed = TRUE)
+    y ~ normal(m[r, k], 1) |> manifest()
   })
   a <- c(0.4, -0.9)
   mu <- -0.5 + 0.7 + matrix(a, 3, 2, byrow = TRUE)
@@ -249,13 +249,13 @@ test_that("a sum in a statement with two axes is the sum of the whole vector", {
 test_that("functions of the stats package work on data", {
   m <- jaba_model({
     b ~ normal(0, 1)
-    y ~ normal(b * (x - median(x)) / sd(x), 1, observed = TRUE)
+    y ~ normal(b * (x - median(x)) / sd(x), 1) |> manifest()
   })
   expect_equal(lj(m, d8, list(b = 0.4)), dnorm(0.4, log = TRUE) +
     sum(dnorm(d8$y, 0.4 * (d8$x - median(d8$x)) / sd(d8$x), 1, log = TRUE)))
   expect_error(dsl_translate(jaba_model({
     b ~ normal(0, 1)
-    y ~ normal(b * rnorm(8), 1, observed = TRUE)
+    y ~ normal(b * rnorm(8), 1) |> manifest()
   }), d8), "draws random numbers")
 })
 
@@ -263,7 +263,7 @@ test_that("dim of an observed variable is checked and names its axis", {
   d <- list(y = c(0.1, 0.2, 0.3))
   mk <- function(dim) eval(substitute(jaba_model({
     a ~ normal(0, 1, dim = c(item = 3))
-    y ~ normal(a, 1, dim = D, observed = TRUE)
+    y ~ normal(a, 1, dim = D) |> manifest()
   }), list(D = dim)))
   a <- c(0.5, 0, 1)
   val <- sum(dnorm(a, log = TRUE)) + sum(dnorm(d$y, a, 1, log = TRUE))
@@ -277,7 +277,7 @@ test_that("indices are checked against the variable, with names", {
   mk <- function(p) {
     m <- jaba_model({
       theta ~ normal(0, 1, dim = 3)
-      y ~ normal(theta[p], 1, observed = TRUE)
+      y ~ normal(theta[p], 1) |> manifest()
     })
     dsl_translate(m, list(p = p, y = c(0, 0, 0)))
   }
@@ -305,7 +305,7 @@ test_that("ifelse() between two vectors in a vector argument works element by el
     m <- eval(substitute(jaba_model({
       t1 ~ normal(0, 2, dim = D)
       t2 ~ normal(0, 2, dim = D)
-      y ~ partial_credit(z, S, observed = TRUE)
+      y ~ partial_credit(z, S) |> manifest()
     }), list(S = str2lang(e))))
     expect_equal(lj(m, d, v), prior + pcm(d$z, st), info = e)
   }
@@ -313,7 +313,7 @@ test_that("ifelse() between two vectors in a vector argument works element by el
   m <- jaba_model({
     t1 ~ normal(0, 2, dim = D)
     t2 ~ normal(0, 2, dim = D)
-    y ~ partial_credit(z, ifelse(g == 1, t1, ifelse(z > 0, t2, 0)), observed = TRUE)
+    y ~ partial_credit(z, ifelse(g == 1, t1, ifelse(z > 0, t2, 0))) |> manifest()
   })
   st0 <- st
   st0[d$g == 2 & d$z <= 0, ] <- 0
@@ -322,18 +322,18 @@ test_that("ifelse() between two vectors in a vector argument works element by el
   m <- jaba_model({
     t1 ~ normal(0, 2, dim = D)
     t2 ~ normal(0, 2, dim = D)
-    Y ~ multi_normal(ifelse(g == 1, t1, t2), cov = diag(2), observed = TRUE)
+    Y ~ multi_normal(ifelse(g == 1, t1, t2), cov = diag(2)) |> manifest()
   })
   expect_equal(lj(m, d, v), prior + sum(dnorm(d$Y, st, 1, log = TRUE)))
   # Both vectors are data: they must not be computed once on the full data (the length would then be the number of rows)
   m <- jaba_model({
     b ~ normal(0, 1)
-    y ~ partial_credit(b, ifelse(g == 1, v1, v2), observed = TRUE)
+    y ~ partial_credit(b, ifelse(g == 1, v1, v2)) |> manifest()
   })
   expect_equal(lj(m, d, list(b = 0.3)), dnorm(0.3, log = TRUE) + pcm(rep(0.3, 6), rbind(d$v1, d$v2)[d$g, ]))
   m <- jaba_model({
     b ~ normal(0, 1)
-    y ~ partial_credit(b, z * v1, observed = TRUE)
+    y ~ partial_credit(b, z * v1) |> manifest()
   })
   expect_equal(lj(m, d, list(b = 0.3)), dnorm(0.3, log = TRUE) + pcm(rep(0.3, 6), outer(d$z, d$v1)))
 })
@@ -343,7 +343,7 @@ test_that("max() of two vectors in a vector argument stops and names pmax()", {
   m <- function(e) eval(substitute(jaba_model({
     t1 ~ normal(0, 2, dim = D)
     t2 ~ normal(0, 2, dim = D)
-    Y ~ multi_normal(E, cov = diag(2), observed = TRUE)
+    Y ~ multi_normal(E, cov = diag(2)) |> manifest()
   }), list(E = str2lang(e))))
   expect_error(dsl_translate(m("max(t1, t2)"), d), "one number per element. Write pmax")
   expect_error(dsl_translate(m("min(t1, 0) + 1"), d), "Write pmin")

@@ -3,7 +3,7 @@ test_that("ir_expand_rows(ir_compile_decls(...)) is bit-identical to ir_compile(
   m <- jaba_model({
     b ~ normal(0, 2, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   })
   tr <- dsl_translate(m, d)
   d2 <- d; d2[names(tr$data)] <- tr$data; d2[names(tr$constants)] <- tr$constants
@@ -20,7 +20,7 @@ test_that("jaba_graph(), graph_crossed(), and graph_nobs() stay lazy without cal
   m <- jaba_model({
     b ~ normal(0, 2, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
   })
   g <- jaba_graph(m, d) |> integrate_out(theta)
   expect_null(g$cache$ir)

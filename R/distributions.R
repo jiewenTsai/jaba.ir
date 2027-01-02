@@ -233,7 +233,7 @@ dsl_dists <- list(
   wishart = list(args = c("nu", "Sigma"), mat = "Sigma", out = "matrix", ir = \(a) call("dwish", df = a$nu, scale = a$Sigma)),
   inv_wishart = list(args = c("nu", "Sigma"), mat = "Sigma", out = "matrix",
     ir = \(a) call("dinvwish", df = a$nu, scale = a$Sigma)),
-  # Custom log-likelihood (general(ll) of SAS NLMIXED): y ~ loglik(expr, observed = TRUE)
+  # Custom log-likelihood (general(ll) of SAS NLMIXED): y ~ loglik(expr) |> manifest()
   loglik = list(args = "ll", ir = \(a) call("dloglik", ll = a$ll)),
   # Stationary AR(1) with mean 0: first time point N(0, sigma / sqrt(1 - rho^2)), then N(rho * x[t - 1], sigma)
   ar1 = list(args = c("rho", "sigma"), out = "series", ir = list(

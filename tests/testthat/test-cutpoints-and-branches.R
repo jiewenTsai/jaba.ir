@@ -14,8 +14,8 @@ cut_try <- function(cp, ...) {
     lo ~ normal(0, 1, lower = 0, dim = J)
     un ~ uniform(0, 3, dim = J)
     sc <- exp(dd)
-    zz ~ normal(sum(theta) + sum(al) + sum(lo) + sum(un) + sum(kk) + sum(u[1, ]) + sum(k[1, ]) + sum(sc), 1, observed = TRUE)
-    y ~ ordered_logistic(0, .(cp), observed = TRUE)
+    zz ~ normal(sum(theta) + sum(al) + sum(lo) + sum(un) + sum(kk) + sum(u[1, ]) + sum(k[1, ]) + sum(sc), 1) |> manifest()
+    y ~ ordered_logistic(0, .(cp)) |> manifest()
   })))
   dsl_translate(m, cut_data, ...)
 }
@@ -57,7 +57,7 @@ test_that("the joint density of shifted cutpoints is the hand density", {
   m <- jaba_model({
     k ~ normal(0, 5, dim = c(J, 2)) |> ordered()
     theta ~ normal(0, 1, dim = N)
-    y ~ ordered_logistic(0, k[item, ] - theta[person], observed = TRUE)
+    y ~ ordered_logistic(0, k[item, ] - theta[person]) |> manifest()
   })
   d <- cut_data[c("y", "person", "item", "N", "J")]
   tr <- dsl_translate(m, d)
@@ -73,11 +73,11 @@ test_that("the branch of ifelse() that is not taken does not enter the density",
   d <- list(y = c(1L, 2L, 3L, 2L), n0 = c(0, 1, 2, 0))
   m <- jaba_model({
     t1 ~ normal(0, 2, dim = 2)
-    y ~ partial_credit(0.3, ifelse(n0 > 0, t1 / n0, 0), observed = TRUE)
+    y ~ partial_credit(0.3, ifelse(n0 > 0, t1 / n0, 0)) |> manifest()
   })
   m2 <- jaba_model({
     t1 ~ normal(0, 2, dim = 2)
-    y ~ partial_credit(0.3, ifelse(n0 > 0, t1 * log(n0), 0), observed = TRUE)
+    y ~ partial_credit(0.3, ifelse(n0 > 0, t1 * log(n0), 0)) |> manifest()
   })
   t1 <- c(0.4, -0.6)
   hand <- function(k) {
@@ -109,26 +109,26 @@ test_that("one number per row with one set of cutpoints, and a first cutpoint pl
   scaled <- jaba_model({
     p ~ normal(0, 1)
     b ~ normal(0, 5, dim = 2) |> ordered()
-    y ~ ordered_logistic(x, exp(p * x) * b, observed = TRUE)
+    y ~ ordered_logistic(x, exp(p * x) * b) |> manifest()
   })
   expect_equal(dens(scaled, d, list(p = .4, b = b)), hand(d$y, d$x, outer(exp(.4 * d$x), b)) + prior, tolerance = 1e-10)
   shifted <- jaba_model({
     p ~ normal(0, 1)
     b ~ normal(0, 5, dim = 2) |> ordered()
-    y ~ ordered_logistic(x, b + p * x, observed = TRUE)
+    y ~ ordered_logistic(x, b + p * x) |> manifest()
   })
   expect_equal(dens(shifted, d, list(p = .4, b = b)), hand(d$y, d$x, outer(.4 * d$x, b, "+")) + prior, tolerance = 1e-10)
   # The number of each row can be negative: it must still stop
   expect_error(dsl_translate(jaba_model({
     p ~ normal(0, 1)
     b ~ normal(0, 5, dim = 2) |> ordered()
-    y ~ ordered_logistic(x, p * x * b, observed = TRUE)
+    y ~ ordered_logistic(x, p * x * b) |> manifest()
   }), d), "cutpoints")
   d <- list(y = rep(1:4, 3), x = d$x, u1 = c(0, 1, 1), u2 = c(0, 0, 1))
   gaps <- jaba_model({
     c1 ~ normal(0, 5)
     gap ~ exponential(1, dim = 2)
-    y ~ ordered_logistic(x, c1 + gap[1] * u1 + gap[2] * u2, observed = TRUE)
+    y ~ ordered_logistic(x, c1 + gap[1] * u1 + gap[2] * u2) |> manifest()
   })
   expect_equal(dens(gaps, d, list(c1 = -1, gap = c(.7, 1.1))), hand(d$y, d$x, matrix(c(-1, -.3, .8), 12, 3, byrow = TRUE)) +
     stats::dnorm(-1, 0, 5, log = TRUE) - 1.8, tolerance = 1e-10)
@@ -136,11 +136,11 @@ test_that("one number per row with one set of cutpoints, and a first cutpoint pl
   expect_error(dsl_translate(jaba_model({
     c1 ~ normal(0, 5)
     gap ~ exponential(1, dim = 2)
-    y ~ ordered_logistic(x, c1 + gap[1] * u1 + gap[2] * u1, observed = TRUE)
+    y ~ ordered_logistic(x, c1 + gap[1] * u1 + gap[2] * u1) |> manifest()
   }), d), "values of `u1` in `data` do not increase", fixed = TRUE)
   expect_error(dsl_translate(jaba_model({
     c1 ~ normal(0, 5)
     gap ~ normal(0, 1, dim = 2)
-    y ~ ordered_logistic(x, c1 + gap[1] * u1 + gap[2] * u2, observed = TRUE)
+    y ~ ordered_logistic(x, c1 + gap[1] * u1 + gap[2] * u2) |> manifest()
   }), d), "cutpoints")
 })

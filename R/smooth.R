@@ -125,7 +125,7 @@
 #'   sigma    ~ half_normal(1)
 #'   w        ~ normal(0, curve_sd, dim = K) |> laplace()  # the bends, integrated out
 #'   curve   <- level + slope * line + wiggle %*% w
-#'   y        ~ normal(curve, sigma, observed = TRUE)
+#'   y        ~ normal(curve, sigma) |> manifest()
 #' })
 #' dat <- list(y = y, line = sm$line, wiggle = sm$wiggle, K = sm$K)
 #' \dontrun{
@@ -145,7 +145,7 @@
 #'   w        ~ normal(0, curve_sd, dim = K) |> laplace()
 #'   curve   <- slope * line + wiggle %*% w                # no level: d holds it
 #'   theta    ~ normal(curve, 1, dim = N) |> quadrature()
-#'   y        ~ bernoulli(logit = a[item] * theta[person] + d[item], observed = TRUE)
+#'   y        ~ bernoulli(logit = a[item] * theta[person] + d[item]) |> manifest()
 #' })
 #' @export
 smooth_basis <- function(x, k = 20, range = NULL, by = NULL) {

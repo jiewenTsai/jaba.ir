@@ -4,7 +4,7 @@ test_that("a cycle between elements stops in ir_compile() with the names of the 
   d <- list(y = c(0.1, 0.2, -0.3, 0.4), l = c(4L, 1L, 2L, 3L), r = c(2L, 3L, 4L, 1L))
   m <- jaba_model({
     rho ~ uniform(-1, 1)
-    y ~ normal(rho * (y[l] + y[r]) / 2, 1, observed = TRUE)
+    y ~ normal(rho * (y[l] + y[r]) / 2, 1) |> manifest()
   })
   expect_error(ir_compile(dsl_translate(m, d)$code, d), "in a cycle: y\\[[1-4]\\] -> ")
   expect_error(ir_compile(quote({

@@ -10,7 +10,7 @@ test_that("fix() outside the range of the prior stops and names the element, the
   run <- function(prior, fix, dim = quote(J)) {
     m <- eval(call("jaba_model", bquote({
       b ~ .(prior) |> fix(.(fix))
-      y ~ normal(sum(b), 1, observed = TRUE)
+      y ~ normal(sum(b), 1) |> manifest()
     })))
     dsl_translate(m, d)
   }
@@ -30,14 +30,14 @@ test_that("fix() outside the range of the prior stops and names the element, the
   # tie() together with fix()
   m <- jaba_model({
     b ~ normal(0, 2, lower = 0, dim = J) |> tie(c("a", "a", NA)) |> fix(c(NA, NA, -1))
-    y ~ normal(b[item], 1, observed = TRUE)
+    y ~ normal(b[item], 1) |> manifest()
   })
   expect_error(dsl_translate(m, d), "b\\[3\\] = -1.*from 0")
   # Not checked when the bounds contain unknowns
   m <- jaba_model({
     s ~ normal(0, 1)
     b ~ normal(0, 2, lower = s, dim = J) |> fix(c(-9, NA, NA))
-    y ~ normal(b[item], 1, observed = TRUE)
+    y ~ normal(b[item], 1) |> manifest()
   })
   expect_no_error(dsl_translate(m, d))
 })
@@ -51,7 +51,7 @@ test_that("bounds of a matrix parameter: a number, a matrix, or a vector for one
   value <- function(lower) {
     m <- eval(call("jaba_model", bquote({
       k ~ normal(0, 2, lower = .(lower), upper = 3, dim = c(J, K))
-      y ~ partial_credit(0, k[item, ], observed = TRUE)
+      y ~ partial_credit(0, k[item, ]) |> manifest()
     })))
     ir_logjoint(rr_ir(m, d), list(k = k))
   }
@@ -75,7 +75,7 @@ test_that("rounding of a continuous unknown stops; of data and classes it works"
       theta ~ normal(0, 1, dim = N) |> quadrature()
       z ~ categorical(p[1:4], dim = N) |> enumerate()
       eta <- theta[person] - b
-      y ~ bernoulli(logit = .(e) + eta + z[person], observed = TRUE)
+      y ~ bernoulli(logit = .(e) + eta + z[person]) |> manifest()
     })))
     rr_ir(m, d)
   }

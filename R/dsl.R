@@ -7,7 +7,7 @@
 #     b ~ normal(0, 2, dim = "item")
 #     theta ~ normal(0, 1, dim = "person") |> latent()
 #     eta <- a[item] * (theta[person] - b[item])
-#     y ~ bernoulli(logit = eta, observed = TRUE)
+#     y ~ bernoulli(logit = eta) |> manifest()
 #   })
 #
 # Principles (as in PyMC, there is one right way to write a thing, and what is wrong stops):
@@ -27,7 +27,7 @@
 #    - multi_normal(mu, sd = s, corr = R): takes lkj_corr() and a vector of standard deviations and builds the
 #      covariance matrix
 # 3. Nothing implicit (strict = TRUE):
-#    - an observed statement must say observed = TRUE
+#    - an observed statement must say |> manifest()
 #    - closed lexical scope (reads only data and coords, never .GlobalEnv or parent.frame())
 #    - named dimensions and coords (dim = c(person = N, item = J) or dim = c("person", "item")); 2D and 3D
 #      broadcasting aligns axes by name and stops when names conflict
@@ -45,8 +45,8 @@
 #' does not matter.
 #'
 #' * `x ~ dist(..., dim = n)`: a stochastic parameter.
-#' * `y ~ dist(..., observed = TRUE)`: an observed random variable (in strict
-#'   mode `observed = TRUE` is required for variables in `data`).
+#' * `y ~ dist(...) |> manifest()`: an observed random variable (in strict
+#'   mode `|> manifest()` is required for variables in `data`).
 #' * `x ~ dist(...) |> quadrature(n_points =)`, `|> grid(nodes =)`, `|> laplace()`,
 #'   `|> enumerate()`, `|> vi()`, or `|> latent()`: a latent variable, either
 #'   with an explicit marginalization strategy or deferred via `latent()` and
@@ -65,7 +65,7 @@
 #'   an axis (required for free `cutpoints` in `ordered_logistic()` and
 #'   `ordered_probit()` in strict mode). `cutpoints` may be an expression that
 #'   increases, like `k[item, ] - theta[person]` or `k[item, ] * s` with `s > 0`.
-#' * `y ~ dist(..., observed = TRUE) |> censor(lower =, upper =)`: censored data.
+#' * `y ~ dist(...) |> manifest() |> censor(lower =, upper =)`: censored data.
 #' * `x <- expression`: deterministic quantity.
 #'
 #' @section Fixed values and the prior:
@@ -127,7 +127,13 @@ print.jaba_dsl <- function(x, ...) {
   n_stoch <- sum(vapply(stmts, \(st) is.call(st) && identical(st[[1L]], as.name("~")), logical(1)))
   cat(sprintf("jaba model: %d statements (%d with `~`, %d deterministic)\n", length(stmts), n_stoch,
     length(stmts) - n_stoch))
-  for (st in stmts) cat(paste0("  ", deparse(st, width.cutoff = 100L)), sep = "\n")
+  # The modifiers are printed as pipes, as they are written; deparse() alone gives manifest(bernoulli(...))
+  for (st in stmts) {
+    p <- dsl_split_pipes(st)
+    text <- deparse(p$base, width.cutoff = 100L)
+    text[length(text)] <- paste(c(text[length(text)], p$pipes), collapse = " |> ")
+    cat(paste0("  ", text), sep = "\n")
+  }
   held <- unlist(lapply(stmts, dsl_fix_mark))
   if (length(held) > 0L) cat("held by fix():", paste(held, collapse = "; "), "\n")
   if (length(x$inference) > 0L) {
@@ -477,6 +483,10 @@ dsl_mix_comp_expr <- function(comp, default_obs = NULL, strict = TRUE) {
     if (!is.call(rhs) || !is.name(rhs[[1]]) || !as.character(rhs[[1]]) %in% names(dsl_dist_table())) {
       stop("jaba_model: mixture() component must be a distribution call: ", deparse1(rhs), dsl_near_dist(rhs), call. = FALSE)
     }
+    if ("observed" %in% names(rhs)) {
+      stop("jaba_model: `observed =` is no longer part of the language, and a mixture() component takes no mark; mark the outer mixture() with `|> manifest()`",
+        call. = FALSE)
+    }
     m <- dsl_match(rhs, as.character(obs_sym))
     spec <- dsl_dist_table()[[m$dist]]
     if (!is.null(spec$out) || !is.function(spec$ir) || length(spec$vec) > 0L || length(spec$mat) > 0L) {
@@ -487,8 +497,8 @@ dsl_mix_comp_expr <- function(comp, default_obs = NULL, strict = TRUE) {
       stop(sprintf("jaba_model: mixture() component `%s()` does not support lower=/upper= truncation", m$dist),
         call. = FALSE)
     }
-    if (!is.null(m$dim) || !is.null(m$observed)) {
-      stop("jaba_model: do not set `dim =` or `observed =` inside a mixture() component; mark the outer mixture() with `|> manifest()` (or `observed = TRUE`)",
+    if (!is.null(m$dim)) {
+      stop("jaba_model: do not set `dim =` inside a mixture() component; mark the outer mixture() with `|> manifest()`",
         call. = FALSE)
     }
     m$args <- lapply(m$args, dsl_rename_funs, strict = strict)
@@ -534,28 +544,51 @@ dsl_mix_comp_expr <- function(comp, default_obs = NULL, strict = TRUE) {
   stop("jaba_model: mixture() component must be `obs ~ dist(...)` or `{ ... }`: ", deparse1(comp), call. = FALSE)
 }
 
-dsl_parse_observed_flag <- function(val, where) {
-  if (is.null(val)) return(NULL)
-  if (!is.logical(val) || length(val) != 1L || is.na(val)) {
-    stop(sprintf("jaba_model: `observed` in %s must be TRUE or FALSE", where), call. = FALSE)
+# A statement in two parts: `base`, the statement without its modifiers, and `pipes`, the text of each modifier in the
+# order in which it is written (`manifest()`, `censor(upper = U)`). R stores `a |> f(x)` as f(a, x)
+dsl_split_pipes <- function(s) {
+  two_sided <- is.call(s) && length(s) == 3L && (identical(s[[1L]], as.name("~")) || identical(s[[1L]], as.name("<-")))
+  rhs <- if (two_sided) s[[3L]] else s
+  verbs <- c("fix", "tie", "ordered", "cut", "censor", "manifest", names(dsl_methods), "integrate")
+  pipes <- character()
+  while (is.call(rhs) && is.name(rhs[[1L]]) && as.character(rhs[[1L]]) %in% verbs && length(rhs) >= 2L) {
+    pipes <- c(deparse1(rhs[-2L]), pipes)
+    rhs <- rhs[[2L]]
   }
-  val
+  if (two_sided) s[[3L]] <- rhs else s <- rhs
+  list(base = s, rhs = rhs, pipes = pipes)
 }
 
-# Parse mixture(weight, comp1, ..., compK, observed = TRUE)
+# `observed =` inside a distribution call, mixture() or loglik() was the old way to mark data. It stops here, and the
+# message shows the statement as it is written now. A distribution that has an argument of its own with this name keeps it
+dsl_refuse_observed <- function(s) {
+  tilde <- is.call(s) && identical(s[[1L]], as.name("~")) && length(s) == 3L
+  p <- dsl_split_pipes(s)
+  rhs <- p$rhs
+  pipes <- p$pipes
+  if (!is.call(rhs) || !is.name(rhs[[1L]])) return(invisible())
+  at <- which((names(rhs) %||% rep("", length(rhs))) == "observed")
+  if (length(at) == 0L || "observed" %in% dsl_dist_table()[[as.character(rhs[[1L]])]]$args) return(invisible())
+  val <- rhs[[at[1L]]]
+  if (isTRUE(val) && tilde) pipes <- c("manifest()", setdiff(pipes, "manifest()"))
+  now <- paste(c(paste0(if (tilde) paste0(deparse1(s[[2L]]), " ~ "), deparse1(rhs[-at])), pipes), collapse = " |> ")
+  if (isTRUE(val)) stop(sprintf("jaba_model: write `%s`; `observed = TRUE` is no longer part of the language", now), call. = FALSE)
+  if (isFALSE(val)) {
+    stop(sprintf(paste0("jaba_model: write `%s`; `observed = FALSE` is no longer part of the language. A statement without ",
+      "`|> manifest()` is not data%s"), now, if (length(pipes) == 0L) "; add `|> latent()` when it is a latent variable to integrate out" else ""),
+      call. = FALSE)
+  }
+  stop(sprintf("jaba_model: `observed = %s` is no longer part of the language. Write `%s`, and add `|> manifest()` when it is data",
+    deparse1(val), now), call. = FALSE)
+}
+
+# Parse mixture(weight, comp1, ..., compK)
 dsl_parse_mixture <- function(rhs, lhs_vars = NULL, strict = TRUE) {
   args <- as.list(rhs)[-1]
   nm <- names(args) %||% rep("", length(args))
-  obs_flag <- NULL
-  if ("observed" %in% nm) {
-    obs_flag <- dsl_parse_observed_flag(args[["observed"]], "mixture()")
-    keep <- nm != "observed"
-    args <- args[keep]
-    nm <- nm[keep]
-  }
   bad_nm <- nm[nm != ""]
   if (length(bad_nm) > 0L) {
-    stop(sprintf("jaba_model: mixture() takes positional (weight, comp1, ..., compK) plus optional observed = TRUE, not `%s`",
+    stop(sprintf("jaba_model: mixture() takes positional (weight, comp1, ..., compK), not `%s`",
       bad_nm[1]), call. = FALSE)
   }
   if (length(args) < 3L) {
@@ -584,8 +617,7 @@ dsl_parse_mixture <- function(rhs, lhs_vars = NULL, strict = TRUE) {
     lhs_vars = lhs_vars %||% all_targets,
     dist = "loglik",
     args = list(),
-    mixture = list(weight = w_expr, comps = lapply(parsed_comps, `[[`, "expr")),
-    observed = obs_flag
+    mixture = list(weight = w_expr, comps = lapply(parsed_comps, `[[`, "expr"))
   )
 }
 
@@ -594,7 +626,7 @@ dsl_statement <- function(s, strict = TRUE) {
   # Standalone bare loglik(expr): forbidden with strict = TRUE, kept for old code with strict = FALSE
   if (is.call(s) && identical(s[[1]], as.name("loglik"))) {
     if (isTRUE(strict)) {
-      stop("jaba_model (strict): bare `loglik(...)` is not allowed; write `y ~ loglik(expr) |> manifest()` or `c(y1, y2) ~ loglik(expr) |> manifest()` (or `observed = TRUE`; or use strict = FALSE in dsl_translate())",
+      stop("jaba_model (strict): bare `loglik(...)` is not allowed; write `y ~ loglik(expr) |> manifest()` or `c(y1, y2) ~ loglik(expr) |> manifest()` (or use strict = FALSE in dsl_translate())",
         call. = FALSE)
     }
     if (length(s) != 2L) {
@@ -606,9 +638,10 @@ dsl_statement <- function(s, strict = TRUE) {
   # Standalone bare mixture(w, ...): forbidden with strict = TRUE, kept for old code with strict = FALSE
   if (is.call(s) && identical(s[[1]], as.name("mixture"))) {
     if (isTRUE(strict)) {
-      stop("jaba_model (strict): bare `mixture(...)` is not allowed; write `y ~ mixture(w, d1, d2) |> manifest()` or `c(y1, y2) ~ mixture(w, { ... }, { ... }) |> manifest()` (or `observed = TRUE`; or use strict = FALSE in dsl_translate())",
+      stop("jaba_model (strict): bare `mixture(...)` is not allowed; write `y ~ mixture(w, d1, d2) |> manifest()` or `c(y1, y2) ~ mixture(w, { ... }, { ... }) |> manifest()` (or use strict = FALSE in dsl_translate())",
         call. = FALSE)
     }
+    dsl_refuse_observed(s)
     return(dsl_parse_mixture(s, lhs_vars = NULL, strict = strict))
   }
   if (!is.call(s) || !(identical(s[[1]], as.name("<-")) || identical(s[[1]], as.name("~")))) {
@@ -616,6 +649,7 @@ dsl_statement <- function(s, strict = TRUE) {
       "(write the statement vectorized): ", deparse1(s), call. = FALSE)
   }
   is_tilde <- identical(s[[1]], as.name("~"))
+  if (is_tilde) dsl_refuse_observed(s)
   lhs_vars <- dsl_parse_lhs_vars(s[[2]])
   rhs <- s[[3]]
 
@@ -623,15 +657,8 @@ dsl_statement <- function(s, strict = TRUE) {
   peeled <- dsl_peel_pipes(rhs, lhs_label, strict = strict)
   base_rhs <- peeled$rhs
 
-  merge_manifest <- function(obs_arg, label) {
-    if (isTRUE(peeled$manifest)) {
-      if (!is.null(obs_arg)) {
-        stop(sprintf("jaba_model: do not combine `observed =` and `|> manifest()` on `%s`", label), call. = FALSE)
-      }
-      return(TRUE)
-    }
-    obs_arg
-  }
+  # The only mark of data: TRUE with `|> manifest()`, NULL without
+  marked <- if (isTRUE(peeled$manifest)) TRUE
 
   # Mixture statement with one or several outcomes: y ~ mixture(...) or c(y, rt) ~ mixture(...) |> manifest()
   if (is_tilde && is.call(base_rhs) && identical(base_rhs[[1]], as.name("mixture"))) {
@@ -639,7 +666,7 @@ dsl_statement <- function(s, strict = TRUE) {
       stop(sprintf("jaba_model: mixture() on `%s` only supports `|> manifest()` as a pipe modifier", lhs_label), call. = FALSE)
     }
     res <- dsl_parse_mixture(base_rhs, lhs_vars = lhs_vars, strict = strict)
-    res$observed <- merge_manifest(res$observed, lhs_label)
+    res$observed <- marked
     return(res)
   }
   # Custom log-likelihood with several outcomes: c(y, rt) ~ loglik(expr) |> manifest()
@@ -651,7 +678,7 @@ dsl_statement <- function(s, strict = TRUE) {
       m <- dsl_match(base_rhs, lhs_label)
       m$args <- lapply(m$args, dsl_rename_funs, strict = strict)
       return(list(kind = "stoch", name = NA_character_, standalone_ll = TRUE, lhs_vars = lhs_vars,
-        dist = "loglik", args = m$args, observed = merge_manifest(m$observed, lhs_label)))
+        dist = "loglik", args = m$args, observed = marked))
     }
     stop("jaba_model: multi-outcome LHS `c(...)` is only supported with mixture() or loglik(): ", deparse1(s), call. = FALSE)
   }
@@ -669,7 +696,7 @@ dsl_statement <- function(s, strict = TRUE) {
 
   if (!is_dist) stop("jaba_model: the right side of `~` must be a distribution: ", deparse1(s), dsl_near_dist(base_rhs), call. = FALSE)
   m <- dsl_match(base_rhs, name)
-  m$observed <- merge_manifest(m$observed, name)
+  m$observed <- marked
   m$args <- lapply(m$args, dsl_rename_funs, strict = strict)
   m$lower <- dsl_rename_funs(m$lower, strict = strict)
   m$upper <- dsl_rename_funs(m$upper, strict = strict)
@@ -678,7 +705,7 @@ dsl_statement <- function(s, strict = TRUE) {
 }
 
 # Gives the arguments of a distribution call their names (positional ones in the order of dsl_dists) and takes out
-# dim, lower, upper and observed. A missing argument stops here (built-in and registered alike), and only here are
+# dim, lower and upper. A missing argument stops here (built-in and registered alike), and only here are
 # defaults filled in
 dsl_match <- function(rhs, of) {
   dist <- as.character(rhs[[1]])
@@ -688,15 +715,14 @@ dsl_match <- function(rhs, of) {
   dim <- args[["dim"]]
   lower <- args[["lower"]]
   upper <- args[["upper"]]
-  observed <- dsl_parse_observed_flag(args[["observed"]], paste0(dist, "()"))
   # lower and upper are uniform()'s own arguments, not a truncation
   if (any(c("lower", "upper") %in% spec$args)) lower <- upper <- NULL
-  extra <- setdiff(c("dim", "lower", "upper", "observed"), spec$args)
+  extra <- setdiff(c("dim", "lower", "upper"), spec$args)
   args <- args[!nm %in% extra]
   nm <- nm[!nm %in% extra]
   bad <- setdiff(nm[nm != ""], spec$args)
   if (length(bad) > 0L) {
-    stop(sprintf("jaba_model: `%s`: %s() has no argument %s; its arguments are %s, dim, lower, upper, observed", of, dist,
+    stop(sprintf("jaba_model: `%s`: %s() has no argument %s; its arguments are %s, dim, lower, upper", of, dist,
       paste(bad, collapse = ", "), paste(spec$args, collapse = ", ")), call. = FALSE)
   }
   if ((!is.null(lower) || !is.null(upper)) && !dist %in% dsl_truncatable) {
@@ -726,7 +752,7 @@ dsl_match <- function(rhs, of) {
       paste(vapply(alt, \(a) paste0(a, " =", collapse = " with "), ""), collapse = " or ")), call. = FALSE)
   }
   fill <- spec$default[setdiff(names(spec$default), nm)]
-  list(dist = dist, args = c(args, fill[lengths(fill) > 0L]), dim = dim, lower = lower, upper = upper, observed = observed)
+  list(dist = dist, args = c(args, fill[lengths(fill) > 0L]), dim = dim, lower = lower, upper = upper)
 }
 
 # Distributions that accept lower =, upper =: translated to the truncation T(distribution, lower, upper)
@@ -2385,7 +2411,7 @@ dsl_ll_rows <- function(s, n, data, stmts, what) {
 #' @param inference Optional named list overriding latent-variable inference
 #'   strategies without editing the model blueprint (see [dsl_set_inference()]).
 #' @param strict Logical; default `getOption("jaba.graph.strict", TRUE)`. When
-#'   `TRUE`, enforces one-obvious-way DSL rules: explicit `observed = TRUE`,
+#'   `TRUE`, enforces one-obvious-way DSL rules: explicit `|> manifest()`,
 #'   closed lexical scope (`data` + `coords` only), canonical R link functions
 #'   (`plogis`/`pnorm`/`qlogis`/`qnorm`), `|> ordered()` on free cutpoints of
 #'   `ordered_logistic()`/`ordered_probit()`, and no `integrate()` or bare
@@ -2514,13 +2540,9 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
           }
           if (isTRUE(strict) && !isTRUE(s$observed)) {
             stop(sprintf(
-              "jaba_model (strict): observed %s statement for `%s` must use `|> manifest()` (or `observed = TRUE`; or use strict = FALSE in dsl_translate())",
+              "jaba_model (strict): observed %s statement for `%s` must use `|> manifest()` (or use strict = FALSE in dsl_translate())",
               if (!is.null(s$mixture)) "mixture()" else "loglik()", paste(s$lhs_vars, collapse = ", ")
             ), call. = FALSE)
-          }
-          if (isFALSE(s$observed)) {
-            stop(sprintf("jaba_model: `%s` is in `data` but marked `observed = FALSE`",
-              paste(s$lhs_vars, collapse = ", ")), call. = FALSE)
           }
         }
         s$kind <- "obs"
@@ -2528,17 +2550,13 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
         in_data <- !is.null(data[[s$name]])
         if (isTRUE(s$observed)) {
           if (!in_data) {
-            stop(sprintf("jaba_model: `%s` is marked as observed (`|> manifest()` / `observed = TRUE`) but is not in `data`", s$name), call. = FALSE)
-          }
-        } else if (isFALSE(s$observed)) {
-          if (in_data) {
-            stop(sprintf("jaba_model: `%s` is marked `observed = FALSE` but is present in `data`", s$name), call. = FALSE)
+            stop(sprintf("jaba_model: `%s` is marked as observed (`|> manifest()`) but is not in `data`", s$name), call. = FALSE)
           }
         } else if (isTRUE(strict) && in_data) {
           part_latent <- anyNA(data[[s$name]]) && !is.null(s$method)
           if (!part_latent) {
             stop(sprintf(
-              "jaba_model (strict): `%s` is in `data`; mark observed statements explicitly with `|> manifest()` (or `observed = TRUE`; or use strict = FALSE in dsl_translate())",
+              "jaba_model (strict): `%s` is in `data`; mark observed statements explicitly with `|> manifest()` (or use strict = FALSE in dsl_translate())",
               s$name
             ), call. = FALSE)
           }
@@ -2669,7 +2687,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
         "give NA for the elements to integrate"), s$name), call. = FALSE)
     }
     if (s$kind == "determ" && !is.null(data[[s$name]])) {
-      stop(sprintf("jaba_model: `%s` is in `data`; observed variables are written `%s ~ dist(...) |> manifest()` (or `observed = TRUE`)",
+      stop(sprintf("jaba_model: `%s` is in `data`; observed variables are written `%s ~ dist(...) |> manifest()`",
         s$name, s$name), call. = FALSE)
     }
 
@@ -2754,7 +2772,7 @@ dsl_translate <- function(model, data, coords = NULL, inference = NULL,
   unused <- vapply(stmts, \(s) s$kind == "stoch" && !isTRUE(s$standalone_ll) && is.null(data[[s$name]]) && !s$name %in% used, logical(1))
   if (any(unused)) {
     v <- defined[unused][1]
-    stop(sprintf("jaba_model: `%s ~ ...` is not in `data` and nothing in the model uses it; if it is observed, give `%s` in `data` and mark it with `|> manifest()` (or `observed = TRUE`)",
+    stop(sprintf("jaba_model: `%s ~ ...` is not in `data` and nothing in the model uses it; if it is observed, give `%s` in `data` and mark it with `|> manifest()`",
       v, v), call. = FALSE)
   }
 

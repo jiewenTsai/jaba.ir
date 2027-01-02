@@ -41,7 +41,7 @@ length or is not a number, and for a function that it does not know.
 m <- jaba_model({
   b ~ normal(0, 2)
   s ~ half_normal(1)
-  y ~ normal(b * x, s, observed = TRUE)
+  y ~ normal(b * x, s) |> manifest()
 })
 d <- list(x = c(-1, 0, 1), y = c(-0.8, 0.1, 1.3))
 ir <- ir_compile(dsl_translate(m, d)$code, d)

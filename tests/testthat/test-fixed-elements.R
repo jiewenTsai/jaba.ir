@@ -22,7 +22,7 @@ test_that("the fixed elements of a scalar prior are not data for its parameters;
   a <- fx(jaba_model({
     tau ~ half_normal(3)
     u ~ normal(m12, tau, dim = J) |> fix(fv)
-    y ~ normal(u[g], 1, observed = TRUE)
+    y ~ normal(u[g], 1) |> manifest()
   }), d)
   lik <- ln(y, u[g])
   for (tau in c(0.4, 2)) {
@@ -44,7 +44,7 @@ test_that("the fixed elements of a scalar prior are not data for its parameters;
   b <- fx(jaba_model({
     tau ~ half_normal(3)
     u ~ normal(m12, tau, dim = J) |> fix(fv, as_data = TRUE)
-    y ~ normal(u[g], 1, observed = TRUE)
+    y ~ normal(u[g], 1) |> manifest()
   }), d)
   for (tau in c(0.4, 2)) {
     expect_equal(b$lp(tau = tau, u = u), lhn(tau, 3) + ln(u, m12, tau) + lik)
@@ -55,7 +55,7 @@ test_that("the fixed elements of a scalar prior are not data for its parameters;
   # In a model without fix() this field is empty
   expect_length(fx(jaba_model({
     u ~ normal(0, 1, dim = J)
-    y ~ normal(u[g], 1, observed = TRUE)
+    y ~ normal(u[g], 1) |> manifest()
   }), d)$tr$held, 0L)
 })
 
@@ -70,14 +70,14 @@ test_that("fix() on a matrix and a 3-way array: rows and columns keep their own 
   a <- fx(jaba_model({
     mu ~ normal(0, 1, dim = c(k = 3))
     u ~ normal(mu, 0.7, dim = c(n = 4, k = 3)) |> fix(fm)
-    y ~ normal(u[a, b], 1, observed = TRUE)
+    y ~ normal(u[a, b], 1) |> manifest()
   }), dm)
   expect_equal(a$lp(mu = mu, u = val), ln(mu) + ln(val[is.na(fm)], mean_of[is.na(fm)], 0.7) + lik)
   expect_identical(a$tr$held$u$unknown, "mu")
   b <- fx(jaba_model({
     mu ~ normal(0, 1, dim = c(k = 3))
     u ~ normal(mu, 0.7, dim = c(n = 4, k = 3)) |> fix(fm, as_data = TRUE)
-    y ~ normal(u[a, b], 1, observed = TRUE)
+    y ~ normal(u[a, b], 1) |> manifest()
   }), dm)
   expect_equal(b$lp(mu = mu, u = val), ln(mu) + ln(val, mean_of, 0.7) + lik)
   f3 <- array(NA_real_, c(2, 3, 2))
@@ -86,7 +86,7 @@ test_that("fix() on a matrix and a 3-way array: rows and columns keep their own 
   c3 <- fx(jaba_model({
     s ~ half_normal(1)
     u ~ normal(0, s, dim = c(2, 3, 2)) |> fix(f3)
-    y ~ normal(u[i, j, k], 1, observed = TRUE)
+    y ~ normal(u[i, j, k], 1) |> manifest()
   }), list(y = y, i = rep(1:2, 12), j = rep(1:3, 8), k = rep(1:2, each = 12), f3 = f3))
   expect_equal(c3$lp(s = 0.5, u = v3),
     lhn(0.5, 1) + 9 * ln(0.25, 0, 0.5) + ln(y, v3[cbind(rep(1:2, 12), rep(1:3, 8), rep(1:2, each = 12))]))
@@ -101,7 +101,7 @@ test_that("multi_normal(): a partly fixed row has the marginal of its free eleme
   lik <- ln(y, val[cbind(dm$a, dm$b)])
   a <- fx(jaba_model({
     u ~ multi_normal(mu, S, dim = 4) |> fix(fu)
-    y ~ normal(u[a, b], 1, observed = TRUE)
+    y ~ normal(u[a, b], 1) |> manifest()
   }), dm)
   prior <- lmvn(val[1, ], mu, S) + lmvn(val[3, 2:3], mu[2:3], S[2:3, 2:3]) + ln(val[4, 1], mu[1], sqrt(S[1, 1]))
   expect_equal(a$lp(u = val), prior + lik)
@@ -118,7 +118,7 @@ test_that("multi_normal(): a partly fixed row has the marginal of its free eleme
     m <- eval(substitute(jaba_model({
       sg ~ half_normal(1, dim = 3)
       u ~ multi_normal(mu, sd = sg, corr = R, dim = 4) |> fix(fw, as_data = count)
-      y ~ normal(u[a, b], 1, observed = TRUE)
+      y ~ normal(u[a, b], 1) |> manifest()
     }), list(count = count)))
     b <- fx(m, dm)
     rows <- if (count) 1:4 else c(1, 3, 4)
@@ -127,21 +127,21 @@ test_that("multi_normal(): a partly fixed row has the marginal of its free eleme
   }
   one <- fx(jaba_model({
     u ~ multi_normal(mu, S) |> fix(c(NA, NA, 0))
-    y ~ normal(u[b], 1, observed = TRUE)
+    y ~ normal(u[b], 1) |> manifest()
   }), dm)
   expect_equal(one$lp(u = c(1, 1, 0)), lmvn(c(1, 1), mu[1:2], S[1:2, 1:2]) + ln(y, c(1, 1, 0)[dm$b]))
   stops <- function(e, msg) expect_error(dsl_translate(eval(call("jaba_model", e)), c(dm, list(gap = cbind(NA, rep(1, 4), NA)))), msg, fixed = TRUE)
   stops(quote({
     u ~ multi_normal(mu, S, dim = 4) |> fix(gap)
-    y ~ normal(u[a, b], 1, observed = TRUE)
+    y ~ normal(u[a, b], 1) |> manifest()
   }), "elements 1 and 3 free, which are not next to each other")
   stops(quote({
     u ~ multi_normal(mu, prec = S, dim = 4) |> fix(fu)
-    y ~ normal(u[a, b], 1, observed = TRUE)
+    y ~ normal(u[a, b], 1) |> manifest()
   }), "not prec =")
   stops(quote({
     u ~ multi_normal(mu, S, dim = 4) |> fix(fu, as_data = TRUE)
-    y ~ normal(u[a, b], 1, observed = TRUE)
+    y ~ normal(u[a, b], 1) |> manifest()
   }), "Write the columns one by one")
 })
 
@@ -154,14 +154,14 @@ test_that("dirichlet, wishart and lkj_corr: whole rows and matrices only", {
   for (count in c(FALSE, TRUE)) {
     m <- eval(substitute(jaba_model({
       P ~ dirichlet(al, dim = 3) |> fix(fp, as_data = count)
-      y ~ normal(P[a, b], 1, observed = TRUE)
+      y ~ normal(P[a, b], 1) |> manifest()
     }), list(count = count)))
     expect_equal(fx(m, dm)$lp(P = P), sum(apply(P[if (count) 1:3 else c(1, 3), ], 1, ld)) + ln(y, P[cbind(dm$a, dm$b)]))
   }
   # The whole matrix fixed
   iw <- \(as) fx(eval(substitute(jaba_model({
     W ~ inv_wishart(4, S) |> fix(S, as_data = as)
-    z ~ multi_normal(c(0, 0), W, observed = TRUE)
+    z ~ multi_normal(c(0, 0), W) |> manifest()
   }), list(as = as))), dm)
   lik <- sum(apply(dm$z, 1, lmvn, c(0, 0), dm$S))
   ldS <- log(det(dm$S))
@@ -171,11 +171,11 @@ test_that("dirichlet, wishart and lkj_corr: whole rows and matrices only", {
   r <- fx(jaba_model({
     s ~ half_normal(1, dim = 2)
     R ~ lkj_corr(2, dim = 2) |> fix(diag(2))
-    z ~ multi_normal(c(0, 0), sd = s, corr = R, observed = TRUE)
+    z ~ multi_normal(c(0, 0), sd = s, corr = R) |> manifest()
   }), dm)
   expect_equal(r$lp(s = c(1, 2)), sum(lhn(c(1, 2), 1)) + sum(apply(dm$z, 1, lmvn, c(0, 0), diag(c(1, 4)))))
   stops <- function(e, msg) {
-    model <- eval(call("jaba_model", call("{", e, quote(y ~ normal(0, 1, observed = TRUE)))))
+    model <- eval(call("jaba_model", call("{", e, quote(y ~ normal(0, 1) |> manifest()))))
     expect_error(dsl_translate(model, c(dm, list(part = rbind(c(0.2, NA, NA), NA, NA), bad = rbind(NA, NA, c(1, 1, 1)), one = c(1, NA, NA, 1)))),
       msg, fixed = TRUE)
   }
@@ -198,7 +198,7 @@ test_that("tie() with fix(): the free values once, the fixed ones once per label
     m <- eval(substitute(jaba_model({
       tau ~ half_normal(3)
       u ~ normal(0, tau, dim = J) |> fix(fv2, as_data = count) |> tie(tl)
-      y ~ normal(u[g], 1, observed = TRUE)
+      y ~ normal(u[g], 1) |> manifest()
     }), list(count = count)))
     a <- fx(m, dt)
     expect_equal(a$lp(tau = 2, u_free = u_free),
@@ -210,13 +210,13 @@ test_that("tie() with fix(): the free values once, the fixed ones once per label
   expect_error(dsl_translate(jaba_model({
     tau ~ half_normal(3)
     u ~ normal(0, tau, dim = J) |> fix(fv2, as_data = TRUE) |> tie(rep(c("a", NA), c(5, 7)))
-    y ~ normal(u[g], 1, observed = TRUE)
+    y ~ normal(u[g], 1) |> manifest()
   }), dt), "holds different fixed values", fixed = TRUE)
   # All fixed: no free parameters and no equality constraints
   a <- fx(jaba_model({
     tau ~ half_normal(3)
     u ~ normal(0, tau, dim = J) |> fix(m12) |> tie(tl)
-    y ~ normal(u[g], tau, observed = TRUE)
+    y ~ normal(u[g], tau) |> manifest()
   }), dt)
   expect_equal(a$lp(tau = 2), lhn(2, 3) + ln(y, m12[g], 2))
   expect_length(a$tr$tie, 0L)
@@ -230,7 +230,7 @@ test_that("ordered() with tie() and fix(): the fixed slice has no prior", {
     m <- eval(substitute(jaba_model({
       s ~ half_normal(1)
       cut ~ normal(0, s, dim = c(3, 3)) |> ordered(axis = 2) |> fix(fc, as_data = count) |> tie(tc)
-      y ~ normal(cut[a, b], 1, observed = TRUE)
+      y ~ normal(cut[a, b], 1) |> manifest()
     }), list(count = count)))
     a <- fx(m, dc)
     v <- rbind(fc[1, ], c(-0.5, 0.5, 2), c(-0.5, 0.5, 2))
@@ -245,21 +245,21 @@ test_that("bounds: the probability of the interval counts for the free elements 
   a <- function(count) fx(eval(substitute(jaba_model({
     tau ~ half_normal(3)
     u ~ normal(0, tau, dim = J, lower = lo) |> fix(fw, as_data = count)
-    y ~ normal(u[g], 1, observed = TRUE)
+    y ~ normal(u[g], 1) |> manifest()
   }), list(count = count))), c(d, list(lo = lo, fw = replace(fv, 1:8, 1))))
   tn <- \(i) sum(dnorm(up[i], 0, 1.5, log = TRUE) - pnorm(lo[i], 0, 1.5, lower.tail = FALSE, log.p = TRUE))
   expect_equal(a(FALSE)$lp(tau = 1.5, u = up), lhn(1.5, 3) + tn(9:12) + ln(y, up[g]))
   expect_equal(a(TRUE)$lp(tau = 1.5, u = up), lhn(1.5, 3) + tn(1:12) + ln(y, up[g]))
   expect_error(dsl_translate(jaba_model({
     s ~ half_normal(1, dim = 2) |> fix(c(-1, NA))
-    y ~ normal(0, s[1], observed = TRUE)
+    y ~ normal(0, s[1]) |> manifest()
   }), d), "s")
 })
 
 test_that("a prior without unknown parameters: the same rule, and the log density moves by a constant", {
   mk <- \(count) fx(eval(substitute(jaba_model({
     u ~ normal(0, 2, dim = J) |> fix(fv, as_data = count)
-    y ~ normal(u[g], 1, observed = TRUE)
+    y ~ normal(u[g], 1) |> manifest()
   }), list(count = count))), d)
   for (shift in c(0, 1)) {
     v <- u + shift * is.na(fv)
@@ -274,7 +274,7 @@ test_that("a variable fixed completely is a constant; it is not an unknown of ot
     tau ~ half_normal(3) |> fix(1.5)
     k <- 2 * tau
     u ~ normal(0, k, dim = J) |> fix(fv)
-    y ~ normal(u[g], 1, observed = TRUE)
+    y ~ normal(u[g], 1) |> manifest()
   }), d)
   expect_equal(a$lp(u = u), ln(u[9:12], 0, 3) + ln(y, u[g]))
   expect_length(a$tr$held$u$unknown, 0L)
@@ -284,7 +284,7 @@ test_that("a variable fixed completely is a constant; it is not an unknown of ot
   b <- fx(jaba_model({
     tau ~ half_normal(3)
     u ~ normal(0, tau, dim = J) |> fix(m12)
-    y ~ normal(u[g], tau, observed = TRUE)
+    y ~ normal(u[g], tau) |> manifest()
   }), d)
   expect_equal(b$lp(tau = 2), lhn(2, 3) + ln(y, m12[g], 2))
   expect_identical(b$tr$held$u[c("n_fixed", "unknown")], list(n_fixed = 12L, unknown = "tau"))
@@ -296,7 +296,7 @@ test_that("rows of other variables keep reading the fixed values", {
     tau ~ half_normal(3)
     u ~ normal(0, tau, dim = J) |> fix(f1)
     w ~ normal(u, 0.5, dim = J)
-    y ~ normal(w[g], 1, observed = TRUE)
+    y ~ normal(w[g], 1) |> manifest()
   }), c(d, list(f1 = replace(fv, 1:8, 1:8))))
   v <- replace(u, 1:8, 1:8)
   expect_equal(a$lp(tau = 2, u = v, w = m12), lhn(2, 3) + ln(v[9:12], 0, 2) + ln(m12, v, 0.5) + ln(y, m12[g]))
@@ -305,7 +305,7 @@ test_that("rows of other variables keep reading the fixed values", {
 test_that("fix() takes TRUE or FALSE for as_data and one set of values", {
   tr <- \(rhs) dsl_translate(eval(substitute(jaba_model({
     u ~ R
-    y ~ normal(u[g], 1, observed = TRUE)
+    y ~ normal(u[g], 1) |> manifest()
   }), list(R = rhs))), d)
   expect_error(tr(quote(normal(0, 1, dim = J) |> fix(fv, as_data = 1))), "must be TRUE .* or FALSE")
   expect_error(tr(quote(normal(0, 1, dim = J) |> fix(as_data = TRUE))), "write `u ~ dist(...) |> fix(values)`", fixed = TRUE)
@@ -317,7 +317,7 @@ test_that("print() and ir_validate() show or check the fixed elements", {
   m <- jaba_model({
     tau ~ half_normal(3) |> fix(1)
     u ~ normal(0, tau, dim = J) |> fix(fv, as_data = TRUE)
-    y ~ normal(u[g], 1, observed = TRUE)
+    y ~ normal(u[g], 1) |> manifest()
   })
   out <- paste(utils::capture.output(print(m)), collapse = "\n")
   expect_match(out, "held by fix(): `tau` (not data for the parameters of its prior); `u` (data for", fixed = TRUE)
@@ -328,7 +328,7 @@ test_that("held$unknown looks at the elements that the prior of the fixed elemen
   e <- quote({
     s ~ half_normal(1, dim = 2) |> fix(c(1, NA))
     u ~ normal(0, s[1], dim = J) |> fix(m12)
-    y ~ normal(u[g], s[2], observed = TRUE)
+    y ~ normal(u[g], s[2]) |> manifest()
   })
   expect_identical(unk(e), character())
   e[[3]][[3]][[2]][[3]] <- quote(s[2])
@@ -343,7 +343,7 @@ test_that("held$unknown looks at the elements that the prior of the fixed elemen
     s ~ half_normal(1, dim = 2) |> fix(c(1, NA))
     k <- 2 * s[1]
     u ~ normal(0, k, dim = J) |> fix(m12)
-    y ~ normal(u[g], s[2], observed = TRUE)
+    y ~ normal(u[g], s[2]) |> manifest()
   })
   expect_identical(unk(e), character())
   e[[3]] <- quote(k <- sum(s))
@@ -356,7 +356,7 @@ test_that("multi_normal(sd =, corr =): mean() and sum() in sd are over the whole
   Y <- matrix(c(0.5, -1, 0.3, 1.2, 0.1, -0.7), 2)
   a <- fx(jaba_model({
     m ~ normal(0, 1, dim = 3)
-    Y ~ multi_normal(c(0, 0, 0), sd = exp(m - mean(m)), corr = S, observed = TRUE)
+    Y ~ multi_normal(c(0, 0, 0), sd = exp(m - mean(m)), corr = S) |> manifest()
   }), list(Y = Y, S = S))
   sg <- exp(m - mean(m))
   expect_equal(a$lp(m = m), ln(m) + sum(apply(Y, 1, lmvn, 0, diag(sg) %*% S %*% diag(sg))))
@@ -366,7 +366,7 @@ test_that("one SD per row or column of a square matrix needs an axis name", {
   m <- jaba_model({
     s ~ half_normal(1, dim = K)
     L ~ normal(0, s, dim = c(K, K)) |> fix(matrix(NA, 2, 2))
-    y ~ normal(L[k, k], 1, observed = TRUE)
+    y ~ normal(L[k, k], 1) |> manifest()
   })
   expect_error(dsl_translate(m, list(K = 2L, k = 1:2, y = c(0, 1))), "axis|axes")
 })

@@ -3,7 +3,7 @@
 test_that("inv_gamma() lowers to dinvgamma(shape = alpha, rate = 1 / beta)", {
   m <- jaba_model({
     s2 ~ inv_gamma(3, 2)
-    y ~ normal(0, sqrt(s2), observed = TRUE)
+    y ~ normal(0, sqrt(s2)) |> manifest()
   })
   tr <- dsl_translate(m, list(y = c(-0.5, 0.3, 1.2)))
   code <- paste(deparse(tr$code), collapse = " ")
@@ -13,7 +13,7 @@ test_that("inv_gamma() lowers to dinvgamma(shape = alpha, rate = 1 / beta)", {
 test_that("inv_gamma() takes dim = and named arguments like gamma()", {
   m <- jaba_model({
     s2 ~ inv_gamma(beta = 2, alpha = 3, dim = J)
-    y ~ normal(0, sqrt(s2[item]), observed = TRUE)
+    y ~ normal(0, sqrt(s2[item])) |> manifest()
   })
   tr <- dsl_translate(m, list(y = rnorm(6), item = rep(1:3, 2), J = 3L))
   code <- paste(deparse(tr$code), collapse = " ")

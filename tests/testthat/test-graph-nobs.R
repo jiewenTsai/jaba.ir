@@ -7,7 +7,7 @@ crossed <- function(two = TRUE) {
     sb ~ half_normal(2)
     b ~ normal(0, sb, dim = J)
     th ~ normal(0, st, dim = N)
-    y ~ bernoulli(logit = th[person] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = th[person] - b[item]) |> manifest()
   }), d)
   if (two) integrate_out(g, th, b) else integrate_out(g, th)
 }
@@ -32,7 +32,7 @@ test_that("crossed variables use laplace(), nested ones do not", {
     su ~ half_normal(2)
     u ~ normal(0, su, dim = G)
     th ~ normal(u[school], 1, dim = N)
-    y ~ bernoulli(logit = th[person], observed = TRUE)
+    y ~ bernoulli(logit = th[person]) |> manifest()
   }), d) |> integrate_out(th, u)
   expect_identical(jaba.graph:::graph_default_crossed(nested, graph_method("ecm", "ml")), graph_method("ecm", "ml"))
 })
@@ -40,7 +40,7 @@ test_that("crossed variables use laplace(), nested ones do not", {
 test_that("cutpoints that are only data must increase in every row that is used", {
   cuts <- \(M) jaba.graph:::graph_ir(jaba_graph(jaba_model({
     th ~ normal(0, 1, dim = N)
-    y ~ ordered_logistic(th[person], M[item, ], observed = TRUE)
+    y ~ ordered_logistic(th[person], M[item, ]) |> manifest()
   }), c(list(N = 4, M = M, y = rep_len(1:4, 12)), as.list(expand.grid(person = 1:4, item = 1:3)))))
   up <- rbind(c(-1, 0, 1), c(-2, 0, 1), c(-1, 1, 1.5))
   expect_no_error(cuts(up))

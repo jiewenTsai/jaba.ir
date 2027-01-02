@@ -16,7 +16,7 @@ irt <- quote({
   s ~ half_normal(1)
   sz ~ half_normal(1)
   theta ~ normal(0, 1, dim = N)
-  y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+  y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
 })
 with_lines <- function(...) {
   e <- as.call(c(as.list(irt), as.list(substitute(list(...)))[-1L]))
@@ -26,36 +26,36 @@ with_lines <- function(...) {
 }
 
 test_that("an ability measured by other outcomes is stopped at quantiles other than .5", {
-  m <- with_lines(t ~ asymmetric_laplace(l[item] + r * theta[person], s, .9, observed = TRUE))
+  m <- with_lines(t ~ asymmetric_laplace(l[item] + r * theta[person], s, .9) |> manifest())
   expect_match(q_says(m, theta), "The slope of `theta` in `t` is biased at quantile 0.9, because `theta` is measured by other outcomes", fixed = TRUE)
-  m <- with_lines(t ~ asymmetric_laplace(l[item] + r * theta[person], s, .5, observed = TRUE))
+  m <- with_lines(t ~ asymmetric_laplace(l[item] + r * theta[person], s, .5) |> manifest())
   expect_identical(q_says(m, theta), "runs")
   # Reading it through <- also counts
-  m <- with_lines(eta <- r * theta[person], t ~ asymmetric_laplace(l[item] + eta, s, .9, observed = TRUE))
+  m <- with_lines(eta <- r * theta[person], t ~ asymmetric_laplace(l[item] + eta, s, .9) |> manifest())
   expect_match(q_says(m, theta), "measured by other outcomes", fixed = TRUE)
   # The ability is not read
-  m <- with_lines(t ~ asymmetric_laplace(l[item] + r * x, s, .9, observed = TRUE))
+  m <- with_lines(t ~ asymmetric_laplace(l[item] + r * x, s, .9) |> manifest())
   expect_identical(q_says(m, theta), "runs")
 })
 
 test_that("a person effect with an estimated SD takes up the misfit, and gives a warning", {
-  m <- with_lines(z ~ normal(0, sz, dim = N), t ~ asymmetric_laplace(l[item] + r * theta[person] - z[person], s, .9, observed = TRUE))
+  m <- with_lines(z ~ normal(0, sz, dim = N), t ~ asymmetric_laplace(l[item] + r * theta[person] - z[person], s, .9) |> manifest())
   expect_match(q_says(m, theta, z), "`t` is modelled at quantile 0.9 with the person effect `z`", fixed = TRUE)
-  m <- with_lines(z ~ normal(0, .3, dim = N), t ~ asymmetric_laplace(l[item] + r * theta[person] - z[person], s, .9, observed = TRUE))
+  m <- with_lines(z ~ normal(0, .3, dim = N), t ~ asymmetric_laplace(l[item] + r * theta[person] - z[person], s, .9) |> manifest())
   expect_match(q_says(m, theta, z), "the person effect `z` does not take up the misfit", fixed = TRUE)
-  m <- with_lines(z ~ normal(0, sz, dim = N), t ~ asymmetric_laplace(l[item] + r * theta[person] + x * z[person], s, .9, observed = TRUE))
+  m <- with_lines(z ~ normal(0, sz, dim = N), t ~ asymmetric_laplace(l[item] + r * theta[person] + x * z[person], s, .9) |> manifest())
   expect_match(q_says(m, theta, z), "does not take up the misfit", fixed = TRUE)
   # With the ability written in the distribution of the speed, it is the same model
-  m <- with_lines(z ~ normal(r * theta, sz, dim = N), t ~ asymmetric_laplace(l[item] - z[person], s, .9, observed = TRUE))
+  m <- with_lines(z ~ normal(r * theta, sz, dim = N), t ~ asymmetric_laplace(l[item] - z[person], s, .9) |> manifest())
   expect_match(q_says(m, theta, z), "is modelled at quantile 0.9 with the person effect `z`", fixed = TRUE)
 })
 
 test_that("coefficients that differ by item are stopped", {
-  m <- with_lines(rho ~ normal(0, 1, dim = J), z ~ normal(0, sz, dim = N), t ~ asymmetric_laplace(l[item] + rho[item] * theta[person] - z[person], s, .9, observed = TRUE))
+  m <- with_lines(rho ~ normal(0, 1, dim = J), z ~ normal(0, sz, dim = N), t ~ asymmetric_laplace(l[item] + rho[item] * theta[person] - z[person], s, .9) |> manifest())
   expect_match(q_says(m, theta, z), "The slopes of `theta` in `t` differ too much between items", fixed = TRUE)
-  m <- with_lines(la ~ normal(0, 1, dim = J), z ~ normal(0, 1, dim = N), t ~ asymmetric_laplace(l[item] + la[item] * z[person], s, .9, observed = TRUE))
+  m <- with_lines(la ~ normal(0, 1, dim = J), z ~ normal(0, 1, dim = N), t ~ asymmetric_laplace(l[item] + la[item] * z[person], s, .9) |> manifest())
   expect_match(q_says(m, theta, z), "The coefficients of `z` in `t` are biased", fixed = TRUE)
-  m <- with_lines(z ~ normal(0, sz, dim = N), t ~ asymmetric_laplace(l[item] + z[person], s, .9, observed = TRUE))
+  m <- with_lines(z ~ normal(0, sz, dim = N), t ~ asymmetric_laplace(l[item] + z[person], s, .9) |> manifest())
   expect_match(q_says(m, theta, z), "is modelled at quantile 0.9", fixed = TRUE)
 })
 
@@ -64,7 +64,7 @@ test_that("a density written by hand is said not to be checked", {
   m <- jaba_model({
     b ~ normal(0, 3, dim = J)
     theta ~ normal(0, 1, dim = N)
-    y ~ loglik(y * (theta[person] - b[item]) - log(1 + exp(theta[person] - b[item])), observed = TRUE)
+    y ~ loglik(y * (theta[person] - b[item]) - log(1 + exp(theta[person] - b[item]))) |> manifest()
   })
   g <- jaba_graph(m, d)
   expect_warning(graph_check_quantile(g |> integrate_out(theta)), "written by hand with loglik(). It was not checked.\n  If it is an asymmetric", fixed = TRUE)
@@ -85,8 +85,8 @@ test_that("the way out names the person effect, also when nothing was integrated
       .(more)
       be ~ normal(0, sb, dim = I)
       s ~ half_normal(1)
-      y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
-      lt ~ asymmetric_laplace(.(line), s, p = .9, observed = TRUE)
+      y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
+      lt ~ asymmetric_laplace(.(line), s, p = .9) |> manifest()
     })
     unused <- setdiff(c("rho", "la", "r", "zeta", "sz"), c(all.vars(line), if ("zeta" %in% all.vars(line)) "sz"))
     body <- Filter(\(e) !is.call(e) || !deparse1(e[[2]]) %in% unused, as.list(body))
@@ -111,7 +111,7 @@ test_that("the warning names the person effect, not an item parameter, when noth
     st ~ half_normal(1)
     tau ~ normal(0, st, dim = N)
     s ~ half_normal(1)
-    t ~ asymmetric_laplace(b[item] + tau[person], s, p = .9, observed = TRUE)
+    t ~ asymmetric_laplace(b[item] + tau[person], s, p = .9) |> manifest()
   })
   expect_warning(graph_check_quantile(jaba_graph(m, qd)), "with the person effect `tau`", fixed = TRUE)
 })

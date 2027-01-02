@@ -28,28 +28,28 @@ test_that("the labels are the connected blocks of the latent elements", {
   rasch <- jaba_model({
     b ~ normal(0, 1, dim = 2)
     theta ~ normal(0, 1, dim = 5) |> quadrature(n_points = 5)
-    y ~ bernoulli(logit = theta[p1] - b[item], observed = TRUE)
+    y ~ bernoulli(logit = theta[p1] - b[item]) |> manifest()
   })
   dyad <- jaba_model({
     b0 ~ normal(0, 1)
     theta ~ normal(0, 1, dim = 5) |> quadrature(n_points = 5)
-    y ~ bernoulli(logit = b0 + theta[p1] - theta[p2], observed = TRUE)
+    y ~ bernoulli(logit = b0 + theta[p1] - theta[p2]) |> manifest()
   })
   chain <- jaba_model({
     rho ~ uniform(-1, 1)
     x ~ ar1(rho, 1, dim = 5) |> quadrature(n_points = 5)
-    z ~ normal(x, 1, observed = TRUE)
+    z ~ normal(x, 1) |> manifest()
   })
   # The same through a deterministic node and through a sum
   via <- jaba_model({
     b0 ~ normal(0, 1)
     theta ~ normal(0, 1, dim = 5) |> quadrature(n_points = 5)
     gap <- theta[p1] - theta[p2]
-    y ~ bernoulli(logit = b0 + gap, observed = TRUE)
+    y ~ bernoulli(logit = b0 + gap) |> manifest()
   })
   all_of <- jaba_model({
     theta ~ normal(0, 1, dim = 5) |> quadrature(n_points = 5)
-    y ~ bernoulli(logit = sum(theta), observed = TRUE)
+    y ~ bernoulli(logit = sum(theta)) |> manifest()
   })
   n_blocks <- function(ir, v) {
     hand <- nrow(blocks_by_hand(ir, v)[rowSums(blocks_by_hand(ir, v)) > 0, , drop = FALSE])
@@ -77,10 +77,10 @@ test_that("a model with long or deep expressions can be drawn", {
   long <- str2lang(paste0("b * (", paste(names(d)[1:400], collapse = " + "), ")"))
   m <- eval(substitute(jaba_model({
     b ~ normal(0, 1)
-    y ~ normal(L, 1, observed = TRUE)
+    y ~ normal(L, 1) |> manifest()
   }), list(L = long)))
   expect_setequal(ir_graph_data(jaba_graph(m, d))$nodes$id, c("b", "y"))
-  st <- c("b ~ normal(0, 1)", "e0 <- b * x", sprintf("e%d <- sin(e%d) * e%d", 1:16, 0:15, 0:15), "y ~ normal(e16, 1, observed = TRUE)")
+  st <- c("b ~ normal(0, 1)", "e0 <- b * x", sprintf("e%d <- sin(e%d) * e%d", 1:16, 0:15, 0:15), "y ~ normal(e16, 1) |> manifest()")
   deep <- jaba_graph(eval(parse(text = paste0("jaba_model({", paste(st, collapse = "\n"), "})"))), list(x = 1:3 / 3, y = rnorm(3)))
   gd <- ir_graph_data(deep, show_determ = FALSE)
   expect_identical(c(gd$edges$from, gd$edges$to), c("b", "y"))

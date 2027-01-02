@@ -12,7 +12,7 @@ Version: 0.8.1. Status: under active development (not yet on CRAN).
   - Clean vectorized R syntax tailored for psychometric latent-variable modeling with composable pipe modifiers (`|> latent()`, `|> manifest()`, `|> fix()`, `|> tie()`, `|> ordered()`, `|> censor()`).
   - Explicit inference actions on graphs without cluttering model equations: `integrate_out()`, `profile_out()`, `condition_out()`, and `cut_from()`.
   - Unified `fit(g, method)` dispatcher with capability validation (`variational()`, `nuts()`, `gibbs()`, `ecm()`) and automatic multi-chain symmetry alignment (`graph_symmetries()`, `align_draws()`).
-  - Strict mode (`strict = TRUE` by default): requires explicit `|> manifest()` (or legacy `observed = TRUE`), closed lexical scope (`data` + `coords`), canonical R link functions, and `|> ordered()` on free cutpoints of `ordered_logistic()` / `ordered_probit()`.
+  - Strict mode (`strict = TRUE` by default): requires explicit `|> manifest()` on observed variables, closed lexical scope (`data` + `coords`), canonical R link functions, and `|> ordered()` on free cutpoints of `ordered_logistic()` / `ordered_probit()`.
 - **5-Slot GLLVAM View & Binary Spec Exporter (`graph_gllvam_view()`, `graph_gllvam_spec()`)**
   - Certifies graphs into the canonical 3-layer GLLVAM structure (Layer 1 unit-level continuous/discrete latents, Layer 2 high-dimensional parameters, Layer 3 hyperparameters, plus observed outcomes and sparse Hessian edges).
   - Exports lossless Schema v1.0 JSON + Fortran-order binary `data.bin` directly consumed by `jaba.torch` and standalone Python `pyjaba`.
